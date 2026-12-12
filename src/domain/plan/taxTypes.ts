@@ -1,4 +1,9 @@
-/** Estimated planning rates, not tax brackets or an eligibility determination. */
+import type {
+  BracketTaxProjection,
+  PlanBracketAssumptions,
+} from './bracketTypes'
+
+/** Entered planning rates; ignored when the optional bracket model is selected. */
 export type PlanTaxRates = {
   ordinaryRate: number
   capitalGainsRate: number
@@ -26,6 +31,7 @@ export type PlanTaxPhaseRates = Partial<PlanTaxRates> & {
 }
 
 export type PlanTaxAssumptions = PlanTaxRates & {
+  brackets?: PlanBracketAssumptions
   /** Preferred tax funding accounts; omitted follows spending. Spending is the fallback. */
   paymentOrder?: readonly string[]
   /** Exactly one entry for each taxable brokerage account, and no others. */
@@ -77,6 +83,7 @@ export type PlanTaxAnnualRow = PlanTaxAmounts & {
 }
 
 export type PlanTaxProjection = {
+  brackets?: BracketTaxProjection
   monthly: PlanTaxMonthlyRow[]
   /** Projection-year intervals, matching the main report (not calendar years). */
   annual: PlanTaxAnnualRow[]

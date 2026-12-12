@@ -1,6 +1,10 @@
 import { compilePlan } from './compiler'
 import { parseTaxes } from './taxValidation'
 import { accountOrder } from './orderValidation'
+import { increaseRate, parseExpense } from './spending'
+import { parseAutomaticConversion } from './automaticConversion'
+import { parseRmd } from './rmdValidation'
+import { parseReturnPath } from './returnPath'
 import type {
   AccountTransfer,
   IncomeStream,
@@ -225,10 +229,15 @@ export function parseProjectionInput(
       'transfers',
       'cashAccountId',
       'monthlySpendingCents',
+      'annualSpendingIncreaseRate',
+      'expenses',
       'withdrawalOrder',
       'phaseChanges',
       'annualInflationRate',
       'taxes',
+      'automaticConversion',
+      'rmd',
+      'returnPath',
     ],
     errors,
   )
@@ -366,6 +375,44 @@ export function parseProjectionInput(
   const order = (value: unknown, path: string, issues: PlanIssue[]) =>
     accountOrder(value, path, issues, schedule ? accountIds : undefined)
   const incomes = collection(fields.incomes, 'incomes', false, income, errors)
+  const expenses = collection(
+    Object.prototype.hasOwnProperty.call(fields, 'expenses')
+      ? fields.expenses
+      : [],
+    'expenses',
+    false,
+    parseExpense,
+    errors,
+  )
+  const expenseIds = new Set<string>()
+  const expenseLabels = new Set<string>()
+  expenses?.forEach((expense, index) => {
+    const path = `expenses.${index}`
+    if (expenseIds.has(expense.id))
+      errors.push({
+        path: `${path}.id`,
+        message: 'Expense IDs must be unique.',
+      })
+    if (expenseLabels.has(expense.label))
+      errors.push({
+        path: `${path}.label`,
+        message: 'Expense names must be unique.',
+      })
+    expenseIds.add(expense.id)
+    expenseLabels.add(expense.label)
+    if (expense.person === 'partner' && schedule?.partnerAgeMonths === null)
+      errors.push({
+        path: `${path}.person`,
+        message: 'Partner-anchored expenses require a partner.',
+      })
+  })
+  const annualSpendingIncreaseRate = increaseRate(
+    Object.prototype.hasOwnProperty.call(fields, 'annualSpendingIncreaseRate')
+      ? fields.annualSpendingIncreaseRate
+      : 0,
+    'annualSpendingIncreaseRate',
+    errors,
+  )
   const incomeIds = new Set<string>()
   const incomeLabels = new Set<string>()
   incomes?.forEach((stream, index) => {
@@ -419,7 +466,12 @@ export function parseProjectionInput(
       const change = object(
         item,
         itemPath,
-        ['phaseId', 'monthlySpendingCents', 'withdrawalOrder'],
+        [
+          'phaseId',
+          'monthlySpendingCents',
+          'withdrawalOrder',
+          'annualSpendingIncreaseRate',
+        ],
         issues,
       )
       if (!change) return undefined
@@ -447,6 +499,19 @@ export function parseProjectionInput(
         })
       seenPhases.add(phaseId)
       const result: PhaseCashFlowChange = { phaseId }
+      if (
+        Object.prototype.hasOwnProperty.call(
+          change,
+          'annualSpendingIncreaseRate',
+        )
+      ) {
+        const rate = increaseRate(
+          change.annualSpendingIncreaseRate,
+          `${path}.annualSpendingIncreaseRate`,
+          issues,
+        )
+        if (rate !== undefined) result.annualSpendingIncreaseRate = rate
+      }
       if (
         Object.prototype.hasOwnProperty.call(change, 'monthlySpendingCents')
       ) {
@@ -482,11 +547,30 @@ export function parseProjectionInput(
   const taxes = Object.prototype.hasOwnProperty.call(fields, 'taxes')
     ? parseTaxes(fields.taxes, schedule, incomes, errors)
     : undefined
+  const rmd = Object.prototype.hasOwnProperty.call(fields, 'rmd')
+    ? parseRmd(fields.rmd, schedule, errors)
+    : undefined
+  const returnPath = Object.prototype.hasOwnProperty.call(fields, 'returnPath')
+    ? parseReturnPath(fields.returnPath, schedule, errors)
+    : undefined
+  const automaticConversion = Object.prototype.hasOwnProperty.call(
+    fields,
+    'automaticConversion',
+  )
+    ? parseAutomaticConversion(
+        fields.automaticConversion,
+        schedule,
+        taxes?.brackets,
+        errors,
+      )
+    : undefined
   if (
     errors.length > 0 ||
     !compiled.ok ||
     schedule === undefined ||
     incomes === undefined ||
+    expenses === undefined ||
+    annualSpendingIncreaseRate === undefined ||
     transfers === undefined ||
     cashAccountId === undefined ||
     monthlySpendingCents === undefined ||
@@ -499,6 +583,8 @@ export function parseProjectionInput(
     input: {
       schedule,
       incomes,
+      expenses,
+      annualSpendingIncreaseRate,
       transfers,
       cashAccountId,
       monthlySpendingCents,
@@ -506,6 +592,9 @@ export function parseProjectionInput(
       phaseChanges,
       annualInflationRate,
       ...(taxes === undefined ? {} : { taxes }),
+      ...(automaticConversion === undefined ? {} : { automaticConversion }),
+      ...(rmd === undefined ? {} : { rmd }),
+      ...(returnPath === undefined ? {} : { returnPath }),
     },
     schedule: compiled.plan,
   }

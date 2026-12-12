@@ -1,7 +1,7 @@
 import type { CompiledPlan } from '../../../domain/plan'
 import { formatMoney } from '../../../shared/numbers'
 import type { PlanDraft } from './draft'
-import { inheritedCashFlow } from './financeDraft'
+import { inheritedCashFlow, inheritedSpendingIncrease } from './financeDraft'
 import { formatAge as age, planAges } from './planAges'
 import {
   transferAmountLabel,
@@ -56,7 +56,7 @@ export function scheduleView(plan: CompiledPlan, draft: PlanDraft) {
     phases: plan.phases.map((phase, index) => ({
       id: phase.id,
       label: phase.label,
-      spending: `$${inheritedCashFlow(draft, index + 1).spending} monthly (nominal)`,
+      spending: `$${inheritedCashFlow(draft, index + 1).spending} baseline setting; ${inheritedSpendingIncrease(draft, index + 1)}% annual increases on plan anniversaries. Actual amounts include accumulated increases and separate scheduled expenses; see Projection report.`,
       withdrawalOrder:
         inheritedCashFlow(draft, index + 1)
           .withdrawalOrder.map(

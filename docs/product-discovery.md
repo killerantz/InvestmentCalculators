@@ -11,12 +11,23 @@ summaries and two-scenario worksheets. Its contract is recorded in
 entered-rate portfolio/tax calculator now extend that foundation. Their implemented
 boundaries are recorded in [architecture.md](architecture.md); other capabilities
 remain exploratory.
-The life-phase planner also has an optional estimated-rate tax layer, separate
+The life-phase planner also has an optional flat-rate or federal-bracket tax layer, separate
 from the portfolio strategy worksheet. It collects account basis, dividend
 assumptions, income taxable shares, and phase-rate changes without adding asset
 allocation detail to the main plan. Taxes use the existing withdrawal order and
 affect spending coverage; disabled plans preserve their earlier behavior.
+Bracket mode includes editable dated 2026 starting rules, age-65 deductions,
+enhanced senior-deduction phaseouts, and calendar-year/event-level tax reports.
 Live research services, AI integration, and personal-data storage are not implemented.
+
+The current scope is a bounded planning and experimentation workbench: calculators,
+plan creation, deterministic projections and success metrics, stress tests, goals,
+and informational review reminders. Goal-funding experiments complete the current
+calculation workflow. Further work should focus on usability and a concise plan
+review, not more complex financial modeling. The broader candidate modules below
+are discovery history, not approved follow-on scope. Live data, autonomous financial
+actions, expanded eligibility engines and comprehensive tax applications are out of
+scope for this release.
 
 Confirmed constraints:
 
@@ -97,7 +108,8 @@ show what changes at the boundary and both people's ages. A boundary could be
 anchored to either person's age, with the other age derived from the shared timeline.
 The first editor slice supports these age anchors and shows both ages in its validated
 schedule. Separate income streams and account cash-flow results now extend that
-schedule. Automated benefit rules and goals remain future work.
+schedule. Automated benefit rules remain future work; optional balance goals now
+assess projections without changing their cash flows.
 
 ### Bridge funding and rule boundaries
 
@@ -128,9 +140,35 @@ Phase-value inheritance is approved: carry settings forward and edit only change
 An explicit zero replaces a prior instruction; an omitted override inherits it.
 The preview identifies each setting's source account default or named phase.
 The first financial contract now defines boundary-month ordering, nominal payment
-anniversary increases, fixed nominal phase spending, surplus deposits, and selected
-account routing. Goal measurement, automatic spending escalation, and tax-aware
-distribution policies remain open.
+anniversary increases, optional annual baseline spending escalation, surplus
+deposits, and selected account routing. Named one-time, monthly, and annual
+expenses support person-specific start/stop ages and independent increases.
+Reporting inflation remains separate from spending escalation.
+Goal measurement remains open. Side-by-side strategy comparisons now share the active
+plan's assumptions while varying withdrawal orders, tax-payment orders and conversions.
+
+Tax work is a strategy comparison layer, not tax-preparation software or general
+tax guidance. Optional bracket estimates now calculate marginal effects of
+withdrawals and conversions, including senior-deduction phaseouts and gain
+stacking. Rule amounts, effective years, and temporary deduction dates are
+editable. Future-year amounts stay fixed unless explicitly replaced.
+Strategy variants now support shared, disabled, fixed monthly, and December
+bracket-filling Roth conversions. Automatic amounts account for tax funding and
+deduction phaseouts, preserve funded spending, and skip years without a modeled
+December. Comparisons include taxes, growth, shortfalls, cash, traditional/Roth
+balances, calendar-year brackets, and detailed event reports. No winner or lifetime
+optimum is inferred. Explicit local plan file save/load now preserves assumptions,
+unfinished entries, tax rules, and strategy variants across reloads. Loading adds a new
+plan; comparison and projection results must be recalculated.
+
+Optional RMD planning now uses editable starting ages and Uniform Lifetime Table
+divisors for owner-held traditional accounts. The selected timing takes remaining
+requirements before conversion/retirement rollovers, otherwise in December.
+Qualifying withdrawals count first, unused funds stay in the surplus account, and
+strategy comparisons show required amounts and additional withdrawals. First-year
+historical balances and pre-start distributions are explicit. This initial scope
+excludes inherited accounts, cross-IRA aggregation, special spouse tables,
+first-year deferrals, still-working exceptions and penalties.
 
 ### Optional account detail and iterative planning
 
@@ -164,13 +202,15 @@ The plan should support repeated editing and comparison of alternatives. Recomme
 interactions include duplicating a scenario, changing a phase or account assumption,
 recalculating, and inspecting both household and account-level differences. Editing
 must invalidate stale results; a calculation must not overwrite the plan assumptions.
-Saving, revision history, import, and export still require an explicit private-storage
-decision and are not implemented by the current in-memory worksheets.
+The life-phase planner now supports unencrypted, versioned JSON downloads and local
+file loading. Files stay under the user's control, outside the repository. Automatic
+saving, encrypted storage, hosted sync, and revision history remain unimplemented.
+Standalone growth and portfolio worksheets remain in memory only.
 
 The implemented editor includes household setup, optional partner ages, aggregate or
 detailed account types, effective or nominal rate assumptions, and ordered age-based
 phase changes. Plans can be duplicated and switched without altering the original.
-All edits are held in memory only. Account and phase removal requires confirmation.
+Edits stay in memory until explicitly saved to a plan file. Account and phase removal requires confirmation.
 The proportional timeline and tables preview dates, both ages, and inherited instructions,
 while the separate Projection report shows account growth, spending coverage,
 depletion events, and money-over-time charts. Neither validates tax treatment or
@@ -233,15 +273,33 @@ and authoritative references before implementation.
 
 Inflation, fees, longevity, market shocks, sequence-of-returns risk, and unexpected
 expenses can change the result even when average returns look similar.
-Start with deterministic stress cases. Historical replay and seeded simulations
-can follow once assumptions and data provenance are specified.
+Deterministic stress cases now compare the original plan and strategies with a
+selected downturn/recovery path, higher inflation and baseline spending escalation,
+potential one-time expenses, or a longer horizon. Return-stress account selection
+initially excludes cash. Potential expenses include homeowner and non-homeowner
+costs with entered prices/timing and optional inclusion; no likelihoods are assumed.
+Historical replay and seeded simulations remain future work once assumptions and
+data provenance are specified.
 
 ### Goals, milestones, and plan maintenance
 
-Represent a goal with its target, timing, funding source, constraints, and review cadence.
-Connect a milestone to measurable progress, an action checklist, and explicit triggers
-for revisiting the plan. Execution means user-reviewed guidance and task tracking,
-not autonomous trading, account transfers, benefit elections, or tax filing.
+The optional Goals & reminders section now supports dated balance targets, minimum
+reserves and end-of-plan legacy cushions using user-selected accounts and nominal
+dollar targets. Base, strategy and stress reports assess the same goals, exposing
+gaps and reserve breaches without ranking strategies or claiming probabilities.
+Goals do not reserve funds or alter cash flows; overlapping selections can count
+the same money. Missing inputs remain unassessed rather than being treated as zero.
+
+An editable review checklist includes optional dates and reviewed flags. General
+prompts cover assumptions, major costs, healthcare coverage, account access, tax
+rules, beneficiaries and investment risks without prescribing actions or determining
+eligibility. Goal drafts and checklist entries save with the plan. Automated
+recurrence, notifications, nonfinancial milestone tracking and general financial
+optimization remain outside this slice. Bounded goal-funding experiments now compare
+extra savings in an existing phase, percentage spending reductions and dated goal
+changes. A user-capped estimator verifies a savings candidate without recommending
+a budget or claiming a guaranteed minimum. No autonomous trading, account transfers,
+benefit elections or tax filing are performed.
 
 ### Trust and explainability
 
@@ -407,6 +465,7 @@ Phase 1 does not claim to produce a complete after-tax retirement plan.
 The current [Medicare cost overview](https://www.medicare.gov/basics/costs/medicare-costs)
 illustrates why coverage and service choices belong in the model. It is a starting
 point for requirements research, not a complete implementation specification.
-No current tax brackets, benefit amounts, or Medicare thresholds are encoded here.
+The federal bracket model now includes sourced 2026 starting amounts. Benefit
+amounts and Medicare thresholds are not encoded as rules.
 
 See the [test-first proposal](test-strategy.md) and [privacy policy](privacy.md).

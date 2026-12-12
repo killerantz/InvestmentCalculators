@@ -2,6 +2,7 @@ import { CheckboxField, Notice, Panel, Stack, Text } from '@ui'
 import type { TaxEditorModel } from '../model/taxEditor'
 import { Fields } from './Fields'
 import { WithdrawalOrder } from './WithdrawalOrder'
+import { BracketEditor } from './BracketEditor'
 
 export function TaxEditor({ model }: { model: TaxEditorModel }) {
   return (
@@ -13,9 +14,9 @@ export function TaxEditor({ model }: { model: TaxEditorModel }) {
       />
       {!model.enabled ? (
         <Notice>
-          Taxes are off. Projections use the original cash-flow rules. Enable
-          this optional layer to estimate taxes and choose how to fund them.
-          Turning it off preserves your tax drafts.
+          Taxes are off. Cash flows, including any enabled RMDs, have no
+          estimated tax. Enable this optional layer to estimate taxes and choose
+          how to fund them. Turning it off preserves your tax drafts.
         </Notice>
       ) : (
         <>
@@ -24,10 +25,11 @@ export function TaxEditor({ model }: { model: TaxEditorModel }) {
             spending. Automatic withdrawals include extra funds to cover their
             own estimated tax. A separate tax order can be selected below, with
             the spending withdrawal order as fallback. Unpaid tax carries
-            forward and is reported separately. No brackets, deductions,
-            credits, penalties, state rules, tax-loss offsets, or payment
-            deadlines are calculated.
+            forward and is reported separately. Credits, penalties, state taxes,
+            NIIT, AMT, tax-loss offsets and payment deadlines are not
+            calculated.
           </Notice>
+          <Fields fields={model.modeFields} />
           {model.hasAggregate && (
             <Notice tone="error">
               A combined portfolio has no single tax treatment. Use individual
@@ -35,13 +37,17 @@ export function TaxEditor({ model }: { model: TaxEditorModel }) {
               off.
             </Notice>
           )}
-          <Panel title="Initial estimated tax rates" icon="calculator">
-            <Text>
-              Enter all three rates, including an explicit 0 when applicable.
-              Phase overrides below can change these later.
-            </Text>
-            <Fields fields={model.fields} />
-          </Panel>
+          {model.brackets ? (
+            <BracketEditor model={model.brackets} />
+          ) : (
+            <Panel title="Initial estimated tax rates" icon="calculator">
+              <Text>
+                Enter all three rates, including an explicit 0 when applicable.
+                Phase overrides below can change these later.
+              </Text>
+              <Fields fields={model.fields} />
+            </Panel>
+          )}
           <Panel title="Tax payment funding" icon="calculator">
             <Text>
               Available income and scheduled withdrawals cover taxes first. By
@@ -83,15 +89,18 @@ export function TaxEditor({ model }: { model: TaxEditorModel }) {
             <Text>
               Brokerage: leaving the account is modeled as selling investments.
               Only positive realized gains are taxed. Losses receive no credit.
-              The account&apos;s existing return is TOTAL return, including
+              In bracket mode, all positive gains are assumed long-term; no
+              holding-period or special capital-gain rates are calculated. The
+              account&apos;s existing return is TOTAL return, including
               reinvested dividends; dividend details do not add growth again.
               This differs from the price-only growth field in Portfolio &amp;
               taxes.
             </Text>
             <Text>
               External savings are already-budgeted contributions. Contribution
-              deductions and employment income are not calculated. Starting cost
-              basis and income taxable shares are assumptions, not eligibility
+              deductions and payroll taxes are not calculated. Outside income
+              can reserve bracket space without adding cash. Starting cost basis
+              and income taxable shares are assumptions, not eligibility
               determinations.
             </Text>
           </Panel>
@@ -114,9 +123,9 @@ export function TaxEditor({ model }: { model: TaxEditorModel }) {
             </Panel>
           ))}
           <Text>
-            Optional phase changes: leave rates inherited unless you expect a
-            different tax rate or payment order. Overrides carry forward until
-            replaced, including an explicit zero rate.
+            {model.bracketMode
+              ? 'Optional phase changes apply to tax-payment orders only. Flat-rate overrides are retained but ignored; bracket rules change by calendar year above.'
+              : 'Optional phase changes: leave rates inherited unless you expect a different tax rate or payment order. Overrides carry forward until replaced, including an explicit zero rate.'}
           </Text>
           {model.phases.map((phase) => (
             <Panel

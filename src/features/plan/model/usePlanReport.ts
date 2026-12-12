@@ -18,6 +18,7 @@ export function usePlanReport(
   const [metric, setMetric] = useState<ReportOptions['metric']>('closing')
   const [basis, setBasis] = useState<ReportOptions['basis']>('nominal')
   const [realColumns, setRealColumns] = useState(false)
+  const [taxYear, setTaxYear] = useState<number | undefined>()
   if (!projection || !draft) return null
   const yearCount = projection.annual.length
   const selectedYear = Math.min(year, yearCount)
@@ -29,6 +30,7 @@ export function usePlanReport(
     metric,
     basis,
     realColumns,
+    ...(taxYear === undefined ? {} : { taxYear }),
   })
   return {
     ...view,
@@ -40,6 +42,16 @@ export function usePlanReport(
     basis,
     realColumns,
     setRealColumns,
+    setTaxYear: (value: string) => {
+      const year = Number(value)
+      if (
+        !projection.taxes?.brackets?.calendarYears.some(
+          (row) => row.calendarYear === year,
+        )
+      )
+        throw new Error('Select a tax year in this projection.')
+      setTaxYear(year)
+    },
     setSeriesVisible: (id: string, visible: boolean) => {
       if (!view.seriesOptions.some((item) => item.id === id))
         throw new Error('Select a chart line in this projection.')

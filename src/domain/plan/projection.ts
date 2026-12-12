@@ -6,6 +6,13 @@ import {
 } from '../numeric'
 import { parseProjectionInput } from './projectionValidation'
 import { PlanTaxLedger } from './taxes'
+import { RmdLedger } from './rmd'
+import { anniversaryAmount, expensePayment } from './spending'
+import {
+  conversionCeiling,
+  fillConversionBracket,
+  type AutomaticConversionRow,
+} from './automaticConversion'
 import type {
   AccountAmounts,
   AccountMonthlyRow,
@@ -45,6 +52,8 @@ const accountFields = [
 const planFlowFields = [
   ...accountFlowFields,
   'incomeCents',
+  'baselineSpendingCents',
+  'scheduledExpenseCents',
   'requestedSpendingCents',
   'spendingCents',
   'shortfallCents',
@@ -83,6 +92,8 @@ function summarizePlan(rows: readonly PlanMonthlyRow[]): PlanAmounts {
   const result: PlanAmounts = {
     ...emptyAccountAmounts(),
     incomeCents: 0,
+    baselineSpendingCents: 0,
+    scheduledExpenseCents: 0,
     requestedSpendingCents: 0,
     spendingCents: 0,
     shortfallCents: 0,
@@ -137,11 +148,10 @@ function monthlyRate(rate: RateAssumption): number {
 }
 
 function payment(stream: IncomeStream, elapsedMonths: number): number {
-  if (elapsedMonths < 0 || stream.monthlyAmountCents === 0) return 0
-  const anniversaries = Math.floor(elapsedMonths / 12)
-  return cents(
-    stream.monthlyAmountCents *
-      Math.exp(Math.log1p(stream.annualIncreaseRate) * anniversaries),
+  return anniversaryAmount(
+    stream.monthlyAmountCents,
+    stream.annualIncreaseRate,
+    elapsedMonths,
   )
 }
 
@@ -172,8 +182,12 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
   const parsed = parseProjectionInput(value, errors)
   if (!parsed) return { ok: false, errors }
   const { input, schedule } = parsed
+  const rmd = input.rmd ? new RmdLedger(input.rmd, input.schedule) : undefined
+  const accountMetadata = new Map(
+    input.schedule.accounts.map((account) => [account.id, account]),
+  )
   const taxes = input.taxes
-    ? new PlanTaxLedger(input.taxes, input.schedule.accounts)
+    ? new PlanTaxLedger(input.taxes, input.schedule)
     : undefined
   const balances = new Map(
     input.schedule.accounts.map((account) => [
@@ -211,7 +225,9 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
   const startIndex = monthIndex(input.schedule.startMonth)
   const monthly: PlanMonthlyRow[] = []
   const annual: PlanAnnualRow[] = []
-  let spendingRequest = input.monthlySpendingCents
+  const automaticConversions: AutomaticConversionRow[] = []
+  let baselineSpending = input.monthlySpendingCents
+  let spendingIncreaseRate = input.annualSpendingIncreaseRate ?? 0
   let withdrawalOrder = input.withdrawalOrder
   let firstShortfallMonth: number | null = null
   let totalTransferRequestsCents = 0
@@ -220,7 +236,9 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
     for (const phase of schedule.phases) {
       taxes?.enterPhase(phase.id)
       const change = changes.get(phase.id)
-      spendingRequest = change?.monthlySpendingCents ?? spendingRequest
+      baselineSpending = change?.monthlySpendingCents ?? baselineSpending
+      spendingIncreaseRate =
+        change?.annualSpendingIncreaseRate ?? spendingIncreaseRate
       withdrawalOrder = change?.withdrawalOrder ?? withdrawalOrder
       for (
         let offset = phase.startOffsetMonths;
@@ -228,14 +246,48 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
         offset++
       ) {
         const month = offset + 1
+        if (
+          offset > 0 &&
+          offset % 12 === 0 &&
+          !(
+            offset === phase.startOffsetMonths &&
+            change?.monthlySpendingCents !== undefined
+          )
+        )
+          baselineSpending = cents(
+            baselineSpending * (1 + spendingIncreaseRate),
+          )
+        let scheduledExpenseCents = 0
+        const expenses = (input.expenses ?? []).map((expense) => {
+          const startingAge =
+            expense.person === 'primary'
+              ? input.schedule.primaryAgeMonths
+              : required(input.schedule.partnerAgeMonths ?? undefined)
+          const requestedCents = expensePayment(expense, startingAge + offset)
+          scheduledExpenseCents = cents(scheduledExpenseCents + requestedCents)
+          return { expenseId: expense.id, requestedCents }
+        })
+        const spendingRequest = cents(baselineSpending + scheduledExpenseCents)
         const calendarIndex = startIndex + offset
         const calendarMonth = (calendarIndex % 12) + 1
         const discount = inflationFactor(input.annualInflationRate, month)
-        taxes?.beginMonth()
+        taxes?.beginMonth(
+          `${String(Math.floor(calendarIndex / 12) + 1).padStart(4, '0')}-${String(calendarMonth).padStart(2, '0')}`,
+          offset,
+        )
         const accounts: AccountMonthlyRow[] = phase.accounts.map(
           ({ accountId, settings }) => {
             const opening = required(balances.get(accountId))
-            const growth = cents(opening * monthlyRate(settings.rate))
+            const period = input.returnPath?.find(
+              (period) =>
+                period.accountId === accountId &&
+                month >= period.startMonth &&
+                month <= period.endMonth,
+            )
+            const rate = period
+              ? effectiveMonthlyRate(period.annualRate)
+              : monthlyRate(settings.rate)
+            const growth = cents(opening * rate)
             const postGrowth = cents(opening + growth)
             const fees = cents(postGrowth * (settings.annualFeeRate / 12))
             const available = cents(
@@ -264,6 +316,9 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
           accounts.map((account) => [account.accountId, account]),
         )
         for (const account of accounts) taxes?.startAccount(account)
+        const calendarYear = Math.floor(calendarIndex / 12) + 1
+        rmd?.beginMonth(calendarYear, accounts, priorYearEndBalances)
+        let rmdFunds = 0
         const transfers: PlanTransferRow[] = transferRanges.map(
           ({ transfer, startOffset, endOffset }) => {
             if (offset < startOffset || offset >= endOffset)
@@ -301,6 +356,14 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
             totalTransferRequestsCents = cents(
               totalTransferRequestsCents + requestedCents,
             )
+            const destinationKind = required(
+              accountMetadata.get(destination.accountId),
+            ).kind
+            const cashDistribution =
+              destinationKind === 'savings' || destinationKind === 'taxable'
+            // Satisfy the source's remaining RMD before a conversion or rollover.
+            if (rmd && requestedCents > 0 && !cashDistribution)
+              rmdFunds = cents(rmdFunds + rmd.takeRemaining(source, taxes))
             const amountCents = Math.min(
               requestedCents,
               source.closingBalanceCents,
@@ -311,6 +374,9 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
               amountCents,
               source.closingBalanceCents,
               destination.accountId,
+              transfer.kind === 'roth-conversion'
+                ? 'Roth conversion'
+                : 'Account transfer',
             )
             taxes?.deposit(destination.accountId, amountCents)
             source.closingBalanceCents -= amountCents
@@ -334,6 +400,7 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
                 destination.rothConversionsInCents + amountCents,
               )
             }
+            if (cashDistribution) rmd?.credit(source.accountId, amountCents)
             return {
               transferId: transfer.id,
               requestedCents,
@@ -343,7 +410,10 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
             }
           },
         )
-        let funds = 0
+        if (rmd && calendarMonth === 12)
+          for (const account of accounts)
+            rmdFunds = cents(rmdFunds + rmd.takeRemaining(account, taxes))
+        let funds = rmdFunds
         for (const account of accounts)
           funds = cents(funds + account.scheduledWithdrawalsCents)
         let incomeCents = 0
@@ -373,13 +443,49 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
           for (const accountId of withdrawalOrder) {
             const account = required(byId.get(accountId))
             const amount = Math.min(gap, account.closingBalanceCents)
-            account.automaticWithdrawalsCents = amount
+            account.automaticWithdrawalsCents = cents(
+              account.automaticWithdrawalsCents + amount,
+            )
             account.closingBalanceCents -= amount
             gap -= amount
             if (gap === 0) break
           }
           surplus = funds - fundedSpending
         }
+        const automatic = input.automaticConversion
+        if (
+          automatic &&
+          taxes &&
+          input.taxes?.brackets &&
+          calendarMonth === 12 &&
+          calendarYear >= automatic.startYear &&
+          calendarYear <= automatic.endYear
+        ) {
+          const conversion = fillConversionBracket(
+            taxes,
+            byId,
+            automatic,
+            calendarYear,
+            required(
+              conversionCeiling(
+                input.taxes.brackets,
+                calendarYear,
+                automatic.maximumRate,
+              ),
+            ),
+            surplus,
+            withdrawalOrder,
+            gap > 0 ||
+              monthly.some(
+                (row) =>
+                  row.calendarMonth.startsWith(`${calendarYear}-`) &&
+                  row.shortfallCents > 0,
+              ),
+          )
+          surplus = conversion.surplus
+          automaticConversions.push(conversion.row)
+        }
+        rmd?.endMonth(accounts, calendarMonth)
         const cash = required(byId.get(input.cashAccountId))
         cash.surplusDepositsCents = surplus
         taxes?.deposit(cash.accountId, surplus)
@@ -401,6 +507,8 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
         monthly.push({
           ...sumAccounts(accounts),
           incomeCents,
+          baselineSpendingCents: baselineSpending,
+          scheduledExpenseCents,
           requestedSpendingCents: spendingRequest,
           spendingCents: spendingRequest - gap,
           shortfallCents: gap,
@@ -409,6 +517,7 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
           phaseId: phase.id,
           accounts,
           incomes,
+          expenses,
           transfers,
         })
         taxes?.endMonth(month, required(monthly.at(-1)).calendarMonth, phase.id)
@@ -427,7 +536,7 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
     return {
       ok: true,
       projection: {
-        engineVersion: 'plan-projection-1.5.0',
+        engineVersion: 'plan-projection-1.10.0',
         schedule,
         monthly,
         annual,
@@ -435,6 +544,9 @@ export function runPlanProjection(value: unknown): PlanProjectionOutcome {
         accounts: summarizeAccounts(monthly),
         firstShortfallMonth,
         ...(taxes ? { taxes: taxes.result() } : {}),
+        ...(input.automaticConversion ? { automaticConversions } : {}),
+        ...(rmd ? { rmds: rmd.result() } : {}),
+        ...(input.returnPath?.length ? { returnPath: input.returnPath } : {}),
       },
     }
   } catch (error) {

@@ -1,5 +1,10 @@
 import type { CashFlowDraft, FinanceDraft } from './financeDraft'
 import type { TaxDraft } from './taxDraft'
+import type { StrategyDraft } from './strategyDraft'
+import type { RmdDraft } from './rmdDraft'
+import type { StressDraft } from './stressDraft'
+import type { GoalDraft, ReminderDraft } from './goalDraft'
+import type { GoalExperimentDraft } from './goalExperiment'
 
 export type RateDraft = {
   rateKind: string
@@ -49,6 +54,12 @@ export type PlanDraft = {
   phases: PhaseDraft[]
   finance?: FinanceDraft
   taxes?: TaxDraft
+  strategies?: StrategyDraft[]
+  rmd?: RmdDraft
+  stresses?: StressDraft[]
+  goals?: GoalDraft[]
+  reminders?: ReminderDraft[]
+  goalExperiments?: GoalExperimentDraft[]
 }
 export const emptyChange = (): ChangeDraft => ({
   contribution: null,
@@ -152,6 +163,30 @@ export function createExamplePlan(): PlanDraft {
 export function copyPlan(plan: PlanDraft, id: string): PlanDraft {
   return { ...structuredClone(plan), id, label: `${plan.label} copy` }
 }
+
+export function planContainsId(plan: PlanDraft, id: string): boolean {
+  return (
+    !!plan.stresses?.some(
+      (stress) =>
+        stress.id === id ||
+        stress.expenses.some((expense) => expense.id === id),
+    ) ||
+    plan.id === id ||
+    [
+      ...plan.accounts,
+      ...plan.phases,
+      ...(plan.finance?.incomes ?? []),
+      ...(plan.finance?.expenses ?? []),
+      ...(plan.finance?.transfers ?? []),
+      ...(plan.strategies ?? []),
+      ...(plan.goals ?? []),
+      ...(plan.reminders ?? []),
+      ...(plan.goalExperiments ?? []),
+      ...(plan.taxes?.brackets?.rules ?? []),
+      ...(plan.taxes?.brackets?.deductions ?? []),
+    ].some((item) => item.id === id)
+  )
+}
 export function hasAccountChanges(plan: PlanDraft, id: string): boolean {
   return plan.phases.some((phase) => {
     const change = phase.changes[id]
@@ -169,6 +204,29 @@ export function removeAccount(plan: PlanDraft, id: string): void {
     )
   }
   plan.accounts = plan.accounts.filter((account) => account.id !== id)
+  if (plan.rmd) delete plan.rmd.accounts[id]
+  for (const strategy of plan.strategies ?? []) {
+    if (strategy.withdrawalOrder)
+      strategy.withdrawalOrder = strategy.withdrawalOrder.filter(
+        (accountId) => accountId !== id,
+      )
+    if (Array.isArray(strategy.taxOrder))
+      strategy.taxOrder = strategy.taxOrder.filter(
+        (accountId) => accountId !== id,
+      )
+    for (const phase of Object.values(strategy.phaseOrders)) {
+      if (phase.withdrawal)
+        phase.withdrawal = phase.withdrawal.filter(
+          (accountId) => accountId !== id,
+        )
+      if (phase.tax)
+        phase.tax = phase.tax.filter((accountId) => accountId !== id)
+    }
+    if (strategy.conversion.sourceAccountId === id)
+      strategy.conversion.sourceAccountId = ''
+    if (strategy.conversion.destinationAccountId === id)
+      strategy.conversion.destinationAccountId = ''
+  }
   if (plan.taxes) {
     delete plan.taxes.accounts[id]
     if (plan.taxes.paymentOrder)
@@ -209,6 +267,10 @@ export function removePhase(plan: PlanDraft, id: string): void {
     )
   }
   plan.phases = plan.phases.filter((phase) => phase.id !== id)
+  for (const strategy of plan.strategies ?? []) {
+    delete strategy.phaseOrders[id]
+    if (strategy.conversion.phaseId === id) strategy.conversion.phaseId = ''
+  }
   if (plan.taxes) delete plan.taxes.phaseRates[id]
   if (plan.finance?.transfers)
     plan.finance.transfers = plan.finance.transfers.filter(

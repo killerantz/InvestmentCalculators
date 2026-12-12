@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   runPlanProjection,
+  federal2026Assumptions,
   type AccountKind,
   type AccountSettings,
   type PlanAccount,
@@ -10,6 +11,372 @@ import {
   type PlanTaxAssumptions,
   type PlanTaxProjection,
 } from './index'
+
+describe('optional bracket-aware projection', () => {
+  function bracketInput() {
+    const value = input()
+    value.schedule.startMonth = '2026-01'
+    value.schedule.partnerAgeMonths = null
+    value.taxes = { ...value.taxes!, brackets: federal2026Assumptions() }
+    return value
+  }
+
+  it('reserves outside income without taxing it twice and reports a multi-bracket withdrawal', () => {
+    const value = bracketInput()
+    const rule = value.taxes!.brackets!.rules[0]!
+    rule.otherOrdinaryIncomeCents = 2_810_000
+    value.schedule.accounts[1]!.settings.monthlyWithdrawalCents = 100_000
+    const result = project(value)
+    expect(result.taxes.totals.taxAssessedCents).toBe(11_200)
+    expect(result.totals.incomeCents).toBe(0)
+    const report = result.taxes.brackets!
+    expect(report.calendarYears[0]!.baselineTaxCents).toBe(120_000)
+    expect(report.calendarYears[0]!.incrementalTaxCents).toBe(11_200)
+    expect(
+      report.events[0]!.ordinarySlices.filter((slice) => slice.amountCents > 0),
+    ).toEqual([
+      { upToCents: 1_240_000, rate: 0.1, amountCents: 40_000 },
+      { upToCents: 5_040_000, rate: 0.12, amountCents: 60_000 },
+    ])
+    conservation(result)
+  })
+
+  it('resets in January rather than on the plan anniversary and selects a dated replacement', () => {
+    const value = bracketInput()
+    value.schedule.startMonth = '2026-12'
+    value.schedule.horizonMonths = 2
+    value.schedule.accounts[1]!.settings.monthlyWithdrawalCents = 100_000
+    const rule = {
+      ...value.taxes!.brackets!.rules[0]!,
+      standardDeductionCents: 0,
+    }
+    value.taxes!.brackets!.rules = [
+      rule,
+      {
+        ...rule,
+        id: 'future',
+        label: 'Future',
+        effectiveYear: 2027,
+        standardDeductionCents: 50_000,
+      },
+    ]
+    const result = project(value)
+    expect(result.taxes.monthly.map((row) => row.taxAssessedCents)).toEqual([
+      10_000, 5_000,
+    ])
+    expect(result.taxes.annual).toHaveLength(1)
+    expect(
+      result.taxes.brackets!.calendarYears.map((year) => [
+        year.calendarYear,
+        year.monthsModeled,
+        year.ruleId,
+      ]),
+    ).toEqual([
+      [2026, 1, 'federal-2026'],
+      [2027, 1, 'future'],
+    ])
+    conservation(result)
+  })
+
+  it('recognizes age 65 by December even in a partial-year plan', () => {
+    const value = bracketInput()
+    value.schedule.primaryAgeMonths = 64 * 12 + 1
+    const result = project(value)
+    expect(
+      result.taxes.brackets!.calendarYears[0]!.snapshot.age65DeductionCents,
+    ).toBe(205_000)
+    expect(
+      result.taxes.brackets!.calendarYears[0]!.snapshot.seniorDeductionCents,
+    ).toBe(600_000)
+  })
+
+  it('grosses up taxes on conversions using the separate tax order and includes deduction loss', () => {
+    const value = bracketInput()
+    value.schedule.primaryAgeMonths = 65 * 12
+    value.schedule.accounts = [
+      ...value.schedule.accounts,
+      account('roth', 'roth-ira', 0),
+    ]
+    value.schedule.accounts[0]!.startingBalanceCents = 100_000
+    value.taxes!.paymentOrder = ['cash']
+    value.taxes!.brackets!.rules[0]!.otherOrdinaryIncomeCents = 7_500_000
+    value.transfers = [
+      {
+        id: 'convert',
+        phaseId: 'now',
+        kind: 'roth-conversion',
+        sourceAccountId: 'ira',
+        destinationAccountId: 'roth',
+        monthlyAmountCents: 100_000,
+      },
+    ]
+    const result = project(value)
+    expect(result.taxes.totals.taxAssessedCents).toBe(23_320)
+    expect(result.monthly[0]!.accounts[0]!.automaticWithdrawalsCents).toBe(
+      23_320,
+    )
+    const event = result.taxes.brackets!.events.find((event) =>
+      event.description.startsWith('Roth conversion'),
+    )!
+    expect(event.deductionLostCents).toBe(6_000)
+    expect(event.incrementalTaxCents).toBe(23_320)
+    conservation(result)
+    value.taxes!.paymentOrder = ['ira']
+    const grossed = project(value)
+    expect(grossed.taxes.totals.taxAssessedCents).toBeGreaterThan(23_320)
+    expect(grossed.taxes.totals.unpaidTaxCents).toBe(0)
+    conservation(grossed)
+  })
+
+  it('funds spending across a bracket boundary, exhausts accounts, and carries unpaid tax', () => {
+    const value = bracketInput()
+    value.taxes!.brackets!.rules[0]!.otherOrdinaryIncomeCents = 2_810_000
+    value.monthlySpendingCents = 100_000
+    const result = project(value)
+    expect(result.totals.spendingCents).toBe(100_000)
+    expect(result.monthly[0]!.accounts[1]!.automaticWithdrawalsCents).toBe(
+      112_727,
+    )
+    conservation(result)
+    value.schedule.accounts[1]!.startingBalanceCents = 50_000
+    value.schedule.accounts = [
+      ...value.schedule.accounts,
+      account('roth', 'roth-ira', 0),
+    ]
+    value.transfers = [
+      {
+        id: 'convert',
+        phaseId: 'now',
+        kind: 'roth-conversion',
+        sourceAccountId: 'ira',
+        destinationAccountId: 'roth',
+        monthlyAmountCents: 50_000,
+      },
+    ]
+    const depleted = project(value)
+    expect(depleted.taxes.totals.unpaidTaxCents).toBe(5_200)
+    conservation(depleted)
+  })
+
+  it('rejects historical gaps and prevents combining nonjoint taxpayers', () => {
+    const value = bracketInput()
+    value.schedule.startMonth = '2025-12'
+    expect(runPlanProjection(value).ok).toBe(false)
+    value.schedule.startMonth = '2026-01'
+    value.schedule.partnerAgeMonths = 720
+    const result = runPlanProjection(value)
+    if (result.ok) throw new Error('Mixed taxpayers should be rejected.')
+    expect(
+      result.errors.some((issue) => issue.path.endsWith('filingStatus')),
+    ).toBe(true)
+  })
+
+  it('taxes reinvested qualified dividends and only the positive gain on brokerage withdrawals', () => {
+    const value = bracketInput()
+    value.schedule.accounts = [
+      ...value.schedule.accounts,
+      account('broker', 'taxable', 1_000_000, {
+        monthlyWithdrawalCents: 100_000,
+      }),
+    ]
+    value.taxes!.accounts = [
+      {
+        accountId: 'broker',
+        costBasisCents: 500_000,
+        annualDividendYield: 0.12,
+        qualifiedDividendShare: 1,
+      },
+    ]
+    value.taxes!.brackets!.rules[0]!.standardDeductionCents = 0
+    value.taxes!.brackets!.rules[0]!.otherOrdinaryIncomeCents = 5_000_000
+    const result = project(value)
+    expect(result.taxes.totals.qualifiedDividendsCents).toBe(10_000)
+    expect(result.taxes.totals.capitalGainsCents).toBe(49_000)
+    expect(result.taxes.totals.taxAssessedCents).toBe(8_850)
+    // The first dividend is capped at cheaper 12% ordinary treatment.
+    expect(result.taxes.totals.qualifiedDividendTaxCents).toBe(1_200)
+    expect(result.taxes.totals.capitalGainsTaxCents).toBe(7_650)
+    expect(result.totals.growthCents).toBe(0)
+    expect(
+      result.taxes.brackets!.events.reduce(
+        (sum, event) => sum + event.incrementalTaxCents,
+        0,
+      ),
+    ).toBe(8_850)
+    conservation(result)
+  })
+
+  it('uses the same final liability for different within-year taxable-event orderings', () => {
+    const value = bracketInput()
+    value.schedule.accounts = [
+      account('cash', 'savings', 100_000),
+      account('ira', 'traditional-ira', 1_000_000, {
+        monthlyWithdrawalCents: 100_000,
+      }),
+      account('broker', 'taxable', 1_000_000, {
+        monthlyWithdrawalCents: 100_000,
+      }),
+    ]
+    value.taxes!.brackets!.rules[0]!.standardDeductionCents = 0
+    value.taxes!.brackets!.rules[0]!.otherOrdinaryIncomeCents = 4_800_000
+    value.taxes!.accounts = [
+      {
+        accountId: 'broker',
+        costBasisCents: 0,
+        annualDividendYield: 0.12,
+        qualifiedDividendShare: 1,
+      },
+    ]
+    const original = project(value)
+    value.schedule.accounts = [
+      value.schedule.accounts[0]!,
+      value.schedule.accounts[2]!,
+      value.schedule.accounts[1]!,
+    ]
+    const swapped = project(value)
+    expect(original.taxes.totals.taxAssessedCents).toBe(
+      swapped.taxes.totals.taxAssessedCents,
+    )
+    expect(
+      original.taxes.brackets!.events.map((event) => event.incrementalTaxCents),
+    ).not.toEqual(
+      swapped.taxes.brackets!.events.map((event) => event.incrementalTaxCents),
+    )
+    conservation(original)
+    conservation(swapped)
+  })
+})
+
+describe('December bracket-fill conversions', () => {
+  function automaticInput() {
+    const value = input(
+      [
+        account('ira', 'traditional-ira', 20_000_000),
+        account('roth', 'roth-ira', 0),
+      ],
+      { brackets: federal2026Assumptions(), paymentOrder: ['cash'] },
+    )
+    value.schedule.startMonth = '2026-01'
+    value.schedule.horizonMonths = 12
+    value.schedule.partnerAgeMonths = null
+    value.schedule.accounts[0]!.startingBalanceCents = 2_000_000
+    value.withdrawalOrder = ['cash', 'ira']
+    value.automaticConversion = {
+      sourceAccountId: 'ira',
+      destinationAccountId: 'roth',
+      startYear: 2026,
+      endYear: 2030,
+      maximumRate: 0.12,
+    }
+    return value
+  }
+
+  it('fills to the ceiling only in December, after spending, without double-paying taxes', () => {
+    const value = automaticInput()
+    value.monthlySpendingCents = 100_000
+    const before = structuredClone(value)
+    const result = project(value)
+    expect(value).toEqual(before)
+    expect(
+      result.monthly
+        .slice(0, 11)
+        .every((row) => row.rothConversionsInCents === 0),
+    ).toBe(true)
+    expect(result.automaticConversions).toEqual([
+      {
+        calendarYear: 2026,
+        amountCents: 6_650_000,
+        ceilingCents: 5_040_000,
+        ordinaryTaxableCents: 5_040_000,
+        reason: 'converted',
+      },
+    ])
+    expect(result.taxes.totals.taxAssessedCents).toBe(580_000)
+    expect(result.taxes.totals.taxPaidCents).toBe(580_000)
+    expect(result.totals.shortfallCents).toBe(0)
+    expect(
+      result.taxes.brackets!.events.filter((event) =>
+        event.description.startsWith('December bracket-fill'),
+      ).length,
+    ).toBe(1)
+    conservation(result)
+  })
+
+  it('includes tax-funding withdrawals, deduction phaseouts and effective future rules', () => {
+    const value = automaticInput()
+    value.schedule.startMonth = '2026-12'
+    value.schedule.horizonMonths = 13
+    value.schedule.primaryAgeMonths = 65 * 12
+    value.schedule.accounts[1]!.startingBalanceCents = 100_000_000
+    value.taxes!.paymentOrder = ['ira']
+    const rule = value.taxes!.brackets!.rules[0]!
+    rule.otherOrdinaryIncomeCents = 7_500_000
+    value.automaticConversion!.maximumRate = 0.22
+    value.taxes!.brackets!.rules = [
+      rule,
+      {
+        ...structuredClone(rule),
+        id: 'later',
+        label: 'Later',
+        effectiveYear: 2027,
+        ordinaryBrackets: rule.ordinaryBrackets.map((band, index) =>
+          index === 2 ? { ...band, upToCents: 11_000_000 } : band,
+        ),
+      },
+    ]
+    const result = project(value)
+    expect(
+      result.automaticConversions?.map((row) => row.ordinaryTaxableCents),
+    ).toEqual([10_570_000, 11_000_000])
+    expect(result.taxes.totals.unpaidTaxCents).toBe(0)
+    for (const year of result.taxes.brackets!.calendarYears) {
+      const conversion = result.automaticConversions!.find(
+        (row) => row.calendarYear === year.calendarYear,
+      )!
+      expect(year.snapshot.ordinaryIncomeCents - 7_500_000).toBeGreaterThan(
+        conversion.amountCents,
+      )
+      expect(year.snapshot.seniorDeductionCents).toBeLessThan(600_000)
+    }
+    conservation(result)
+  })
+
+  it('reduces conversions to affordable amounts and leaves existing shortfalls visible', () => {
+    const value = automaticInput()
+    value.schedule.accounts[0]!.startingBalanceCents = 1_000
+    value.withdrawalOrder = ['cash']
+    const limited = project(value)
+    expect(limited.automaticConversions![0]!.amountCents).toBe(1_620_004)
+    expect(limited.taxes.totals.unpaidTaxCents).toBe(0)
+    conservation(limited)
+    value.monthlySpendingCents = 1_000
+    const short = project(value)
+    expect(short.totals.shortfallCents).toBe(11_000)
+    expect(short.automaticConversions![0]!.reason).toBe('funding-shortfall')
+    expect(short.automaticConversions![0]!.amountCents).toBe(0)
+    conservation(short)
+  })
+
+  it('skips partial ending years, respects year bounds, and rejects invalid settings', () => {
+    const value = automaticInput()
+    value.schedule.startMonth = '2026-07'
+    value.schedule.horizonMonths = 17
+    expect(
+      project(value).automaticConversions?.map((row) => row.calendarYear),
+    ).toEqual([2026])
+    value.automaticConversion!.startYear = 2027
+    expect(project(value).automaticConversions).toEqual([])
+    value.schedule.horizonMonths = 18
+    value.automaticConversion!.maximumRate = 0.01
+    expect(runPlanProjection(value).ok).toBe(false)
+    value.automaticConversion!.maximumRate = 0.12
+    value.schedule.accounts[2]!.owner = 'partner'
+    expect(runPlanProjection(value).ok).toBe(false)
+    value.schedule.accounts[2]!.owner = 'primary'
+    delete value.taxes!.brackets
+    expect(runPlanProjection(value).ok).toBe(false)
+  })
+})
 
 function account(
   id: string,

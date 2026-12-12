@@ -8,6 +8,7 @@ export type {
   TextFieldProps,
 } from './fields'
 export { SelectionControl } from './SelectionControl'
+export { FileField, type FileFieldProps } from './FileField'
 export type { SelectionControlProps } from './SelectionControl'
 export { Tabs, type TabsProps } from './Tabs'
 export {

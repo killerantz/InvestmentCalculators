@@ -17,6 +17,7 @@ import {
   parseTaxDraft,
 } from './taxDraft'
 import { taxEditor } from './taxEditor'
+import { newBracketDraft } from './bracketDraft'
 
 const reportOptions: ReportOptions = {
   interval: 'annual',
@@ -27,6 +28,145 @@ const reportOptions: ReportOptions = {
   basis: 'nominal',
   realColumns: false,
 }
+
+describe('bracket tax editing and reports', () => {
+  function bracketPlan() {
+    const plan = example()
+    plan.accounts[0]!.balance = '1000'
+    plan.finance!.spending = '0'
+    plan.taxes!.mode = 'brackets'
+    plan.taxes!.brackets = newBracketDraft()
+    return plan
+  }
+
+  it('switches modes without requiring hidden flat rates or discarding either draft', () => {
+    const plan = example()
+    plan.taxes!.ordinaryRate = ''
+    const editor = () => taxEditor(plan, (edit) => edit(plan), [])
+    editor().modeFields[0]!.onChange('brackets')
+    expect(editor().bracketMode).toBe(true)
+    expect(evaluateProjection(plan).ok).toBe(true)
+    editor()
+      .brackets!.rules[0]!.fields.find((field) =>
+        field.id.endsWith('otherOrdinaryIncomeCents'),
+      )!
+      .onChange('40000')
+    editor().modeFields[0]!.onChange('flat')
+    expect(evaluateProjection(plan).ok).toBe(false)
+    expect(plan.taxes!.brackets!.rules[0]!.otherOrdinaryIncome).toBe('40000')
+    editor().fields[0]!.onChange('20')
+    expect(evaluateProjection(plan).ok).toBe(true)
+    editor().modeFields[0]!.onChange('brackets')
+    expect(plan.taxes!.ordinaryRate).toBe('20')
+    expect(plan.taxes!.brackets!.rules[0]!.otherOrdinaryIncome).toBe('40000')
+  })
+
+  it('creates independent dated versions and deductions, with explicit removal callbacks', () => {
+    const plan = bracketPlan()
+    const removal: string[] = []
+    const editor = () =>
+      taxEditor(
+        plan,
+        (edit) => edit(plan),
+        [],
+        (kind, id) => removal.push(`${kind}:${id}`),
+      )
+    editor().brackets!.addRule()
+    expect(plan.taxes!.brackets!.rules[1]!.effectiveYear).toBe('2027')
+    editor().brackets!.rules[1]!.tables[0]!.rows[0]!.fields[0]!.onChange(
+      '15000',
+    )
+    expect(plan.taxes!.brackets!.rules[0]!.ordinaryBrackets[0]!.upTo).toBe(
+      '12400',
+    )
+    editor().brackets!.addDeduction()
+    editor().brackets!.deductions[0]!.fields[1]!.onChange('3000')
+    editor().brackets!.deductions[0]!.remove()
+    expect(removal).toEqual(['tax-deduction:deduction-1'])
+    expect(plan.taxes!.brackets!.deductions).toHaveLength(1)
+    const copy = copyPlan(plan, 'copy')
+    taxEditor(copy, (edit) => edit(copy), []).brackets!.deductions[0]!.remove()
+    expect(copy.taxes!.brackets!.deductions).toHaveLength(0)
+    expect(plan.taxes!.brackets!.deductions).toHaveLength(1)
+    copy.taxes!.brackets!.rules[1]!.ordinaryBrackets[0]!.upTo = '16000'
+    expect(plan.taxes!.brackets!.rules[1]!.ordinaryBrackets[0]!.upTo).toBe(
+      '15000',
+    )
+  })
+
+  it('loads status-specific starting amounts and retains dates and outside income', () => {
+    const plan = bracketPlan()
+    const rule = plan.taxes!.brackets!.rules[0]!
+    rule.effectiveYear = '2027'
+    rule.otherOrdinaryIncome = '10000'
+    taxEditor(
+      plan,
+      (edit) => edit(plan),
+      [],
+    ).brackets!.rules[0]!.fields[0]!.onChange('head-of-household')
+    expect(rule).toMatchObject({
+      filingStatus: 'head-of-household',
+      standardDeduction: '24150',
+      effectiveYear: '2027',
+      otherOrdinaryIncome: '10000',
+    })
+    expect(rule.ordinaryBrackets[0]!.upTo).toBe('17700')
+  })
+
+  it('routes invalid bracket amounts and dates to tax assumptions with field help', () => {
+    const plan = bracketPlan()
+    plan.taxes!.brackets!.rules[0]!.ordinaryBrackets[0]!.upTo = 'bad'
+    const result = evaluateProjection(plan)
+    if (result.ok) throw new Error('Invalid ceiling should fail.')
+    expect(groupEditorIssues(result.errors, plan)[0]!.value).toBe('taxes')
+    const field = taxEditor(plan, (edit) => edit(plan), result.errors).brackets!
+      .rules[0]!.tables[0]!.rows[0]!.fields[0]!
+    expect(field.error).toContain('nonnegative dollars')
+    expect(field.help).toContain('Cumulative')
+    plan.taxes!.enabled = false
+    expect(evaluateProjection(plan).ok).toBe(true)
+  })
+
+  it('reports calendar-year baseline versus additional tax and selects event details independently', () => {
+    const plan = bracketPlan()
+    plan.startMonth = '2026-12'
+    plan.horizonMonths = '2'
+    plan.accounts[1]!.withdrawal = '1000'
+    plan.taxes!.brackets!.rules[0]!.otherOrdinaryIncome = '28100'
+    plan.taxes!.phaseRates.start = {
+      ordinaryRate: 'invalid ignored draft',
+      paymentOrder: ['cash'],
+    }
+    const result = evaluateProjection(plan)
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.projection.taxes!.totals.taxAssessedCents).toBe(22_400)
+    const view = planReportView(result.projection, plan, {
+      ...reportOptions,
+      taxYear: 2027,
+    })
+    const brackets = view.taxReport!.brackets!
+    expect(brackets.years.rows).toHaveLength(2)
+    expect(brackets.year).toBe('2027')
+    expect(brackets.years.rows[1]!.cells).toContain(
+      '2026 (fixed-dollar assumption)',
+    )
+    expect(brackets.events.rows[0]!.cells[0]).toBe('2027-01')
+    expect(brackets.events.rows[0]!.cells).toContain('$112.00')
+    expect(brackets.events.rows[0]!.cells).toContain(
+      '10%: +$400.00; 12%: +$600.00',
+    )
+    expect(
+      brackets.detail.rows.find((row) => row.id === 'room')!.help,
+    ).toContain('not gross')
+    expect(
+      view.taxReport!.summary.rows.find((row) => row.id === 'ordinaryTaxCents')!
+        .cells[0],
+    ).toBe('Tax caused by ordinary-income events')
+    expect(taxEditor(plan, (edit) => edit(plan), []).phases[0]!.rates).toEqual(
+      [],
+    )
+  })
+})
 
 function example() {
   const plan = createExamplePlan()

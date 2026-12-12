@@ -1,4 +1,5 @@
 import { cents } from '../numeric'
+import { BracketTaxLedger } from './bracketTaxes'
 import type { AccountMonthlyRow, PlanIncomeRow } from './projectionTypes'
 import type {
   PlanTaxAccountRow,
@@ -8,7 +9,7 @@ import type {
   PlanTaxProjection,
   PlanTaxRates,
 } from './taxTypes'
-import type { PlanAccount } from './types'
+import type { PlanAccount, PlanInput } from './types'
 
 function emptyAmounts(): PlanTaxAmounts {
   return {
@@ -71,12 +72,17 @@ export class PlanTaxLedger {
   private rates: PlanTaxRates
   private amounts = emptyAmounts()
   private unpaid = 0
+  private assessedAtLastFunding = 0
   private paymentOrder: readonly string[] | null
+  private brackets: BracketTaxLedger | undefined
+  private readonly schedule: PlanInput
 
-  constructor(
-    assumptions: PlanTaxAssumptions,
-    accounts: readonly PlanAccount[],
-  ) {
+  constructor(assumptions: PlanTaxAssumptions, schedule: PlanInput) {
+    this.schedule = schedule
+    const accounts = schedule.accounts
+    this.brackets = assumptions.brackets
+      ? new BracketTaxLedger(assumptions.brackets, schedule)
+      : undefined
     this.assumptions = assumptions
     this.paymentOrder = assumptions.paymentOrder ?? null
     this.metadata = new Map(accounts.map((account) => [account.id, account]))
@@ -90,6 +96,31 @@ export class PlanTaxLedger {
       ordinaryRate: assumptions.ordinaryRate,
       capitalGainsRate: assumptions.capitalGainsRate,
       qualifiedDividendRate: assumptions.qualifiedDividendRate,
+    }
+  }
+
+  /** Fork mutable month state for conversion trials, without retaining trial reports. */
+  fork(): PlanTaxLedger {
+    const trial = new PlanTaxLedger(this.assumptions, this.schedule)
+    trial.basis.clear()
+    for (const [id, basis] of this.basis) trial.basis.set(id, basis)
+    for (const [id, row] of this.accountRows)
+      trial.accountRows.set(id, { ...row })
+    trial.rates = { ...this.rates }
+    trial.amounts = { ...this.amounts }
+    trial.unpaid = this.unpaid
+    trial.assessedAtLastFunding = this.assessedAtLastFunding
+    trial.paymentOrder = this.paymentOrder
+    trial.brackets = this.brackets?.fork()
+    return trial
+  }
+
+  conversionStatus(): { ordinaryTaxableCents: number; unpaidTaxCents: number } {
+    if (!this.brackets)
+      throw new Error('Automatic conversions require brackets.')
+    return {
+      ordinaryTaxableCents: this.brackets.ordinaryTaxableCents(),
+      unpaidTaxCents: this.unpaid,
     }
   }
 
@@ -108,8 +139,10 @@ export class PlanTaxLedger {
     }
   }
 
-  beginMonth(): void {
+  beginMonth(calendarMonth: string, offset: number): void {
+    this.brackets?.beginMonth(calendarMonth, offset)
     this.amounts = emptyAmounts()
+    this.assessedAtLastFunding = 0
     this.accountRows.clear()
     for (const account of this.metadata.values()) {
       const basis = this.basis.get(account.id) ?? null
@@ -144,7 +177,11 @@ export class PlanTaxLedger {
     }
   }
 
-  private ordinary(amount: number, accountId?: string): void {
+  private ordinary(
+    amount: number,
+    accountId?: string,
+    description = 'Ordinary income',
+  ): void {
     this.add('ordinaryIncomeCents', amount)
     if (accountId !== undefined) {
       const row = required(this.accountRows.get(accountId))
@@ -152,7 +189,9 @@ export class PlanTaxLedger {
     }
     this.assess(
       'ordinaryTaxCents',
-      cents(amount * this.rates.ordinaryRate),
+      this.brackets && amount > 0
+        ? this.brackets.record(amount, 0, description)
+        : cents(amount * this.rates.ordinaryRate),
       accountId,
     )
   }
@@ -167,7 +206,11 @@ export class PlanTaxLedger {
     const metadata = required(this.metadata.get(id))
     this.deposit(id, account.externalContributionsCents)
     if (metadata.kind === 'savings')
-      this.ordinary(Math.max(0, account.growthCents), id)
+      this.ordinary(
+        Math.max(0, account.growthCents),
+        id,
+        `Interest: ${metadata.label}`,
+      )
     const assumption = this.assumptions.accounts.find(
       (item) => item.accountId === id,
     )
@@ -183,10 +226,16 @@ export class PlanTaxLedger {
       row.ordinaryDividendsCents = ordinary
       this.add('qualifiedDividendsCents', qualified)
       this.add('ordinaryDividendsCents', ordinary)
-      this.ordinary(ordinary, id)
+      this.ordinary(ordinary, id, `Ordinary dividends: ${metadata.label}`)
       this.assess(
         'qualifiedDividendTaxCents',
-        cents(qualified * this.rates.qualifiedDividendRate),
+        this.brackets && qualified > 0
+          ? this.brackets.record(
+              0,
+              qualified,
+              `Qualified dividends: ${metadata.label}`,
+            )
+          : cents(qualified * this.rates.qualifiedDividendRate),
         id,
       )
     }
@@ -194,6 +243,8 @@ export class PlanTaxLedger {
       id,
       account.scheduledWithdrawalsCents,
       cents(account.closingBalanceCents + account.scheduledWithdrawalsCents),
+      undefined,
+      'Scheduled withdrawal',
     )
   }
 
@@ -214,9 +265,17 @@ export class PlanTaxLedger {
     balance: number,
   ): number {
     const account = required(this.metadata.get(accountId))
-    if (traditional(account)) return cents(amount * this.rates.ordinaryRate)
+    if (traditional(account))
+      return this.brackets
+        ? this.brackets.incrementalTax(amount, 0)
+        : cents(amount * this.rates.ordinaryRate)
     if (account.kind === 'taxable')
-      return this.sale(accountId, amount, balance).tax
+      return this.brackets
+        ? this.brackets.incrementalTax(
+            0,
+            Math.max(0, this.sale(accountId, amount, balance).gain),
+          )
+        : this.sale(accountId, amount, balance).tax
     return 0
   }
 
@@ -225,6 +284,7 @@ export class PlanTaxLedger {
     amount: number,
     balance: number,
     destinationId?: string,
+    description = 'Automatic withdrawal',
   ): void {
     if (amount === 0) return
     const account = required(this.metadata.get(accountId))
@@ -238,15 +298,31 @@ export class PlanTaxLedger {
         !traditional(destination) ||
         account.owner !== destination.owner
       )
-        this.ordinary(amount, accountId)
+        this.ordinary(amount, accountId, `${description}: ${account.label}`)
+      else this.brackets?.record(0, 0, `Tax-free rollover: ${account.label}`)
     } else if (account.kind === 'taxable') {
       const sale = this.sale(accountId, amount, balance)
       this.basis.set(accountId, sale.basis)
       this.add('capitalGainsCents', sale.gain)
       const row = required(this.accountRows.get(accountId))
       row.realizedGainsCents = cents(row.realizedGainsCents + sale.gain)
-      this.assess('capitalGainsTaxCents', sale.tax, accountId)
-    }
+      this.assess(
+        'capitalGainsTaxCents',
+        this.brackets
+          ? this.brackets.record(
+              0,
+              Math.max(0, sale.gain),
+              `${description}: ${account.label}`,
+            )
+          : sale.tax,
+        accountId,
+      )
+    } else
+      this.brackets?.record(
+        0,
+        0,
+        `${description} (not taxable): ${account.label}`,
+      )
   }
 
   income(rows: readonly PlanIncomeRow[]): void {
@@ -254,7 +330,11 @@ export class PlanTaxLedger {
       const share = required(
         this.assumptions.incomes.find((item) => item.incomeId === row.incomeId),
       ).taxableShare
-      this.ordinary(cents(row.amountCents * share))
+      this.ordinary(
+        cents(row.amountCents * share),
+        undefined,
+        `Income stream: ${row.incomeId}`,
+      )
     }
   }
 
@@ -269,7 +349,12 @@ export class PlanTaxLedger {
     order: readonly string[],
     accounts: ReadonlyMap<string, AccountMonthlyRow>,
   ): { spending: number; surplus: number } {
-    const due = () => cents(this.unpaid + this.amounts.taxAssessedCents)
+    const due = () =>
+      cents(
+        this.unpaid +
+          this.amounts.taxAssessedCents -
+          this.assessedAtLastFunding,
+      )
     const withdraw = (id: string, amount: number) => {
       const account = required(accounts.get(id))
       const balance = account.closingBalanceCents
@@ -322,10 +407,12 @@ export class PlanTaxLedger {
         fundTax(due() - before)
       }
     }
-    this.amounts.taxPaidCents = Math.min(due(), funds)
-    this.unpaid = due() - this.amounts.taxPaidCents
+    const paid = Math.min(due(), funds)
+    this.unpaid = due() - paid
+    this.amounts.taxPaidCents = cents(this.amounts.taxPaidCents + paid)
+    this.assessedAtLastFunding = this.amounts.taxAssessedCents
     this.amounts.unpaidTaxCents = this.unpaid
-    const afterTax = funds - this.amounts.taxPaidCents
+    const afterTax = funds - paid
     const fundedSpending = Math.min(spending, afterTax)
     return { spending: fundedSpending, surplus: afterTax - fundedSpending }
   }
@@ -353,6 +440,11 @@ export class PlanTaxLedger {
         endMonth: required(rows.at(-1)).month,
       })
     }
-    return { monthly: this.monthly, annual, totals: summarize(this.monthly) }
+    return {
+      monthly: this.monthly,
+      annual,
+      totals: summarize(this.monthly),
+      ...(this.brackets ? { brackets: this.brackets.result() } : {}),
+    }
   }
 }

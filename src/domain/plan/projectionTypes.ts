@@ -1,5 +1,11 @@
 import type { CompiledPlan, PersonId, PlanInput, PlanIssue } from './types'
 import type { PlanTaxAssumptions, PlanTaxProjection } from './taxTypes'
+import type { RmdAssumptions, RmdYearRow } from './rmd'
+import type { ReturnPeriod } from './returnPath'
+import type {
+  AutomaticConversion,
+  AutomaticConversionRow,
+} from './automaticConversion'
 
 export type IncomeStream = {
   id: string
@@ -16,7 +22,21 @@ export type IncomeStream = {
 export type PhaseCashFlowChange = {
   phaseId: string
   monthlySpendingCents?: number
+  annualSpendingIncreaseRate?: number
   withdrawalOrder?: readonly string[]
+}
+
+export type PlannedExpense = {
+  id: string
+  label: string
+  person: PersonId
+  startAgeMonths: number
+  /** Recurring expenses stop before this age; null continues through the plan. */
+  endAgeMonths: number | null
+  frequency: 'once' | 'monthly' | 'annual'
+  /** Nominal dollars at the original start age, not today's dollars. */
+  amountCents: number
+  annualIncreaseRate: number
 }
 
 export type AccountTransfer = {
@@ -43,13 +63,19 @@ export type PlanProjectionInput = {
   /** Missing means none. Processed monthly in input order, without arrears. */
   transfers?: readonly AccountTransfer[]
   cashAccountId: string
-  /** Fixed nominal spending; inflation only discounts reporting values. */
+  /** Baseline spending at plan start, before scheduled expenses. */
   monthlySpendingCents: number
+  /** Defaults to zero. Applied on plan anniversaries; phase amount resets win ties. */
+  annualSpendingIncreaseRate?: number
+  expenses?: readonly PlannedExpense[]
   withdrawalOrder: readonly string[]
   phaseChanges: readonly PhaseCashFlowChange[]
   annualInflationRate: number
   /** Omitted means no tax modeling and preserves the original cash-flow engine. */
   taxes?: PlanTaxAssumptions
+  automaticConversion?: AutomaticConversion
+  rmd?: RmdAssumptions
+  returnPath?: readonly ReturnPeriod[]
 }
 
 export type AccountAmounts = {
@@ -66,6 +92,7 @@ export type AccountAmounts = {
   rothConversionsInCents: number
   /** Subset of transfersOutCents, not an additional outflow. */
   rothConversionsOutCents: number
+  /** Includes additional RMD withdrawals, spending gaps, and tax funding. */
   automaticWithdrawalsCents: number
   surplusDepositsCents: number
   growthCents: number
@@ -78,6 +105,8 @@ export type AccountAmounts = {
 export type PlanAmounts = AccountAmounts & {
   /** Only Social Security and pension streams, not account transfers. */
   incomeCents: number
+  baselineSpendingCents: number
+  scheduledExpenseCents: number
   requestedSpendingCents: number
   spendingCents: number
   /** Unmet household spending, independent of scheduled-request shortfall. */
@@ -116,6 +145,8 @@ export type PlanMonthlyRow = PlanAmounts & {
   accounts: AccountMonthlyRow[]
   /** All configured streams, with zero before their first payment. */
   incomes: PlanIncomeRow[]
+  /** Requested expenses only; funding/shortfalls are pooled with baseline spending. */
+  expenses: { expenseId: string; requestedCents: number }[]
   /** All configured transfers in input order, with zero amounts when inactive. */
   transfers: PlanTransferRow[]
 }
@@ -128,7 +159,7 @@ export type PlanAnnualRow = PlanAmounts & {
 }
 
 export type PlanProjection = {
-  engineVersion: 'plan-projection-1.5.0'
+  engineVersion: 'plan-projection-1.10.0'
   schedule: CompiledPlan
   monthly: PlanMonthlyRow[]
   /** Projection years, not calendar years; the last year may be partial. */
@@ -139,6 +170,9 @@ export type PlanProjection = {
   /** First unmet-spending month, not a scheduled-withdrawal shortfall. */
   firstShortfallMonth: number | null
   taxes?: PlanTaxProjection
+  automaticConversions?: AutomaticConversionRow[]
+  rmds?: RmdYearRow[]
+  returnPath?: readonly ReturnPeriod[]
 }
 
 export type PlanProjectionOutcome =

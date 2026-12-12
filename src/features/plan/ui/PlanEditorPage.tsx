@@ -4,6 +4,7 @@ import {
   ChoiceField,
   ConfirmDialog,
   DataTable,
+  FileField,
   Heading,
   Notice,
   Panel,
@@ -18,6 +19,10 @@ import { Fields } from './Fields'
 import { WithdrawalOrder } from './WithdrawalOrder'
 import { PlanReport } from './PlanReport'
 import { TaxEditor } from './TaxEditor'
+import { PlanComparison } from './PlanComparison'
+import { RmdEditor } from './RmdEditor'
+import { StressTests } from './StressTests'
+import { GoalsEditor } from './GoalsEditor'
 
 export function PlanEditorPage({ model }: { model: PlanEditorModel }) {
   return (
@@ -29,12 +34,13 @@ export function PlanEditorPage({ model }: { model: PlanEditorModel }) {
       </Text>
       <Notice>
         <Text emphasis>Deterministic assumptions, not financial advice</Text>
-        Synthetic starting examples only. Edits and copies stay in memory and
-        are lost on reload. Estimated taxes are optional in Tax assumptions.
-        Projections do not determine tax or benefit eligibility, account-access
-        restrictions, contribution limits, Medicare, or IRS-required RMD
-        amounts. You choose which accounts may fund each phase. Phase names do
-        not activate rules.
+        Synthetic starting examples only. Save a plan file to keep your work;
+        unsaved edits and copies are lost on reload. Estimated taxes are
+        optional in Tax assumptions. Projections do not determine tax or benefit
+        eligibility, account-access restrictions, contribution limits, Medicare,
+        or special RMD eligibility. Optional RMD assumptions are in Tax
+        assumptions. You choose which accounts may fund each phase; enabled RMDs
+        can withdraw outside that order. Phase names do not activate rules.
       </Notice>
       <Row align="end">
         <ChoiceField
@@ -44,7 +50,36 @@ export function PlanEditorPage({ model }: { model: PlanEditorModel }) {
           onChange={model.selectPlan}
         />
         <Button onClick={model.duplicate}>Duplicate plan</Button>
+        <Button onClick={model.files.save} disabled={model.files.busy}>
+          Save active plan
+        </Button>
       </Row>
+      <FileField
+        label="Load plan from file (adds a new plan)"
+        accept=".json,application/json"
+        disabled={model.files.busy}
+        onSelect={(file) => {
+          void model.files.load(file)
+        }}
+      />
+      <Text muted>
+        Save includes the active plan&apos;s assumptions, tax rules, and all
+        strategy variants, stress cases, goals and review reminders, including
+        unfinished entries. Files are unencrypted JSON and may contain sensitive
+        financial data. Keep them outside the public repository and shared
+        folders. Loading reads only the file you select, on this device; nothing
+        is uploaded. There is no autosave or browser storage. Save each plan
+        separately and save again after edits.
+      </Text>
+      {model.files.busy && <Notice>Reading the selected plan file...</Notice>}
+      {model.files.notice && (
+        <Notice
+          tone={model.files.notice.error ? 'error' : 'info'}
+          focusRequest={model.files.notice.request}
+        >
+          {model.files.notice.message}
+        </Notice>
+      )}
       <ConfirmDialog
         open={model.pendingRemoval !== null}
         title={`Remove ${model.pendingRemoval?.label ?? ''}?`}
@@ -53,11 +88,16 @@ export function PlanEditorPage({ model }: { model: PlanEditorModel }) {
       >
         {model.pendingRemoval?.kind === 'account'
           ? 'This removes the account, its phase overrides, withdrawal-order entries, and transfers to or from it. If it receives surplus, choose a new destination. Other plan copies are unchanged.'
-          : model.pendingRemoval?.kind === 'income'
-            ? 'This removes this income stream from the current plan. Other plan copies are unchanged.'
-            : model.pendingRemoval?.kind === 'transfer'
-              ? 'This removes this scheduled transfer from the current plan. Other plan copies are unchanged.'
-              : 'This removes the phase, its overrides, and transfers that start or end in it. Transfers spanning across it keep their remaining range. Later phases inherit settings from the remaining earlier phases.'}
+          : model.pendingRemoval?.kind === 'tax-rule' ||
+              model.pendingRemoval?.kind === 'tax-deduction'
+            ? 'This removes this tax assumption from the current plan. Earlier rules may apply for longer after a rule is removed. Recalculate to see the effect; other plan copies are unchanged.'
+            : model.pendingRemoval?.kind === 'expense'
+              ? 'This removes this scheduled expense from the current plan. Baseline spending and other plan copies are unchanged.'
+              : model.pendingRemoval?.kind === 'income'
+                ? 'This removes this income stream from the current plan. Other plan copies are unchanged.'
+                : model.pendingRemoval?.kind === 'transfer'
+                  ? 'This removes this scheduled transfer from the current plan. Other plan copies are unchanged.'
+                  : 'This removes the phase, its overrides, and transfers that start or end in it. Transfers spanning across it keep their remaining range. Later phases inherit settings from the remaining earlier phases.'}
       </ConfirmDialog>
       <Notice
         tone="error"
@@ -83,7 +123,25 @@ export function PlanEditorPage({ model }: { model: PlanEditorModel }) {
         options={model.sections}
         showNext
       >
-        {model.tab === 'taxes' && <TaxEditor model={model.taxes} />}
+        {model.tab === 'goals' && (
+          <GoalsEditor
+            model={model.goals}
+            calculate={model.project}
+            experiments={model.goalExperiments}
+          />
+        )}
+        {model.tab === 'taxes' && (
+          <Stack>
+            <RmdEditor model={model.rmd} />
+            <TaxEditor model={model.taxes} />
+          </Stack>
+        )}
+        {model.tab === 'compare' && model.comparison && (
+          <PlanComparison model={model.comparison} />
+        )}
+        {model.tab === 'stress' && model.stressTests && (
+          <StressTests model={model.stressTests} />
+        )}
         {model.tab === 'household' && (
           <Panel title="Household and planning horizon" icon="components">
             <Fields fields={model.householdFields} />
@@ -185,6 +243,36 @@ export function PlanEditorPage({ model }: { model: PlanEditorModel }) {
               </Panel>
             ))}
             <Button onClick={model.addIncome}>Add income stream</Button>
+            <Heading level={2}>Scheduled expenses</Heading>
+            <Notice>
+              Add costs not already included in baseline spending, such as a
+              mortgage ending at a chosen age, healthcare, annual travel, or a
+              one-time purchase. Amounts are dollars at their original start
+              age. Recurring costs stop before the selected end age; they have
+              their own anniversary increases. All expenses share the existing
+              spending funding order. Shortfalls are reported together, without
+              assigning priority to individual expenses.
+            </Notice>
+            {model.expenses.map((expense) => (
+              <Panel key={expense.id} title={expense.label} icon="calculator">
+                {expense.error && <Notice tone="error">{expense.error}</Notice>}
+                <Fields fields={expense.fields} />
+                {expense.recurring && (
+                  <>
+                    <CheckboxField
+                      label="Stop this expense at an age"
+                      checked={expense.endEnabled}
+                      onChange={expense.toggleEnd}
+                    />
+                    {expense.endEnabled && (
+                      <Fields fields={expense.endFields} />
+                    )}
+                  </>
+                )}
+                <Button onClick={expense.remove}>Remove expense</Button>
+              </Panel>
+            ))}
+            <Button onClick={model.addExpense}>Add scheduled expense</Button>
           </Stack>
         )}
         {model.tab === 'transfers' && (
@@ -213,7 +301,10 @@ export function PlanEditorPage({ model }: { model: PlanEditorModel }) {
               balances. This is an RMD-style simulation using your percentage,
               not an IRS divisor calculation or a check of RMD compliance. Use
               an account-to-account transfer, not a Roth conversion, to simulate
-              distributing money to a cash or taxable account.
+              distributing money to a cash or taxable account. For divisor-based
+              RMD estimates, enable the optional layer in Tax assumptions;
+              qualifying transfers then count toward the requirement rather than
+              causing a second full distribution.
             </Text>
             <Text>
               Roth conversions move funds from a traditional IRA or 401k to a
@@ -298,6 +389,16 @@ export function PlanEditorPage({ model }: { model: PlanEditorModel }) {
                   <Fields fields={phase.cashFlow.fields} />
                 ) : (
                   <Text muted>{phase.cashFlow.spendingInherited}</Text>
+                )}
+                <CheckboxField
+                  label="Override annual baseline spending increase"
+                  checked={phase.cashFlow.increaseEnabled}
+                  onChange={phase.cashFlow.increaseToggle}
+                />
+                {phase.cashFlow.increaseEnabled ? (
+                  <Fields fields={phase.cashFlow.increaseFields} />
+                ) : (
+                  <Text muted>{phase.cashFlow.increaseInherited}</Text>
                 )}
                 <CheckboxField
                   label="Override automatic withdrawal order"

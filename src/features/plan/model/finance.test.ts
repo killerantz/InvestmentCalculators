@@ -6,7 +6,14 @@ import {
   newAccount,
   removeAccount,
 } from './draft'
-import { financeDraft, inheritedCashFlow, moveWithdrawal } from './financeDraft'
+import {
+  financeDraft,
+  inheritedCashFlow,
+  inheritedSpendingIncrease,
+  moveWithdrawal,
+  newExpense,
+} from './financeDraft'
+import { expenseEditor } from './expenseEditor'
 import { financeEditor } from './financeEditor'
 import { evaluateProjection } from './evaluateProjection'
 import { groupEditorIssues } from './editorValidation'
@@ -53,6 +60,160 @@ function example() {
 }
 
 describe('income and phased cash-flow editor', () => {
+  it('parses scheduled expenses and spending increases and reports requested costs without double counting', () => {
+    const draft = example()
+    draft.finance!.spendingIncrease = '10'
+    draft.finance!.expenses = [
+      {
+        ...newExpense('trip'),
+        label: 'Trip',
+        years: '40',
+        months: '0',
+        frequency: 'annual',
+        amount: '100',
+        increase: '20',
+      },
+    ]
+    const outcome = evaluateProjection(draft)
+    if (!outcome.ok) throw new Error(JSON.stringify(outcome.errors))
+    expect(outcome.projection.monthly[0]!).toMatchObject({
+      baselineSpendingCents: 4000,
+      scheduledExpenseCents: 10000,
+      requestedSpendingCents: 14000,
+    })
+    expect(outcome.projection.monthly[12]!).toMatchObject({
+      baselineSpendingCents: 4400,
+      scheduledExpenseCents: 12000,
+    })
+    const options: ReportOptions = {
+      interval: 'annual',
+      year: 1,
+      hiddenSeries: [],
+      timeUnit: 'years',
+      metric: 'closing',
+      basis: 'nominal',
+      realColumns: false,
+    }
+    const report = planReportView(outcome.projection, draft, options)
+    expect(report.expenseSummary.rows[0]!.cells.at(-1)).toBe('$220.00')
+    expect(report.expenseLedger.rows.map((row) => row.cells.at(-1))).toEqual([
+      '$100.00',
+      '$120.00',
+    ])
+    expect(
+      report.ledger.every((row) => row.cells.length === report.columns.length),
+    ).toBe(true)
+    expect(
+      report.accountLedgers.every((account) =>
+        account.rows.every(
+          (row) => row.cells.length === report.accountColumns.length,
+        ),
+      ),
+    ).toBe(true)
+    const monthly = planReportView(outcome.projection, draft, {
+      ...options,
+      interval: 'monthly',
+      year: 2,
+    })
+    expect(monthly.expenseLedger.rows).toHaveLength(1)
+    expect(monthly.expenseLedger.rows[0]!.cells).toEqual(['2027-01', '$120.00'])
+  })
+
+  it('routes expense errors to Income & spending and maps age errors inline', () => {
+    const draft = example()
+    draft.finance!.expenses = [
+      {
+        ...newExpense('cost'),
+        label: 'Healthcare',
+        years: '',
+        amount: '-1',
+        frequency: 'monthly',
+        endEnabled: true,
+      },
+    ]
+    const result = evaluateProjection(draft)
+    if (result.ok) throw new Error('Invalid expense should fail.')
+    expect(
+      groupEditorIssues(result.errors, draft).map((group) => group.value),
+    ).toEqual(['income'])
+    expect(
+      groupEditorIssues(result.errors, draft)[0]!.issues.join(' '),
+    ).toContain('Healthcare - Expense start age')
+    const model = expenseEditor(
+      draft,
+      (edit) => edit(draft),
+      result.errors,
+      () => {},
+    )
+    expect(model[0]!.fields.filter((field) => field.error)).toHaveLength(3)
+    expect(model[0]!.endFields.every((field) => field.error)).toBe(true)
+    expect(
+      new Set(
+        [...model[0]!.fields, ...model[0]!.endFields].map((field) => field.id),
+      ).size,
+    ).toBe(model[0]!.fields.length + model[0]!.endFields.length)
+  })
+
+  it('retains hidden recurring settings for one-time expenses and copies expenses independently', () => {
+    const draft = example()
+    draft.finance!.expenses = [
+      {
+        ...newExpense('cost'),
+        years: '40',
+        amount: '10',
+        increase: 'bad',
+        endEnabled: true,
+        endYears: 'bad',
+      },
+    ]
+    expect(evaluateProjection(draft).ok).toBe(true)
+    const copy = copyPlan(draft, 'copy')
+    let removed = ''
+    const model = expenseEditor(
+      copy,
+      (edit) => edit(copy),
+      [],
+      (expense) => {
+        removed = expense.id
+      },
+    )
+    model[0]!.fields
+      .find((field) => field.label === 'Expense frequency')!
+      .onChange('monthly')
+    expect(evaluateProjection(copy).ok).toBe(false)
+    expect(draft.finance!.expenses[0]!.frequency).toBe('once')
+    model[0]!.remove()
+    expect(removed).toBe('cost')
+    model[0]!.toggleEnd(false)
+    expect(copy.finance!.expenses![0]!.endEnabled).toBe(false)
+    expect(copy.finance!.expenses![0]!.endYears).toBe('bad')
+  })
+
+  it('supports independent phase increase toggles and explicit zero inheritance', () => {
+    const draft = example()
+    draft.finance!.spendingIncrease = '5'
+    const edit: Parameters<typeof financeEditor>[1] = (change) => change(draft)
+    const model = financeEditor(draft, edit, [], () => {})
+    model.phases[0]!.increaseToggle(true)
+    expect(draft.phases[0]!.cashFlow!.spendingIncrease).toBe('5')
+    financeEditor(
+      draft,
+      edit,
+      [],
+      () => {},
+    ).phases[0]!.increaseFields[0]!.onChange('0')
+    expect(inheritedSpendingIncrease(draft, 1)).toBe('0')
+    const result = evaluateProjection(draft)
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.projection.monthly[12]!.baselineSpendingCents).toBe(4000)
+    model.phases[0]!.increaseToggle(false)
+    expect(inheritedSpendingIncrease(draft, 1)).toBe('5')
+    draft.phases[0]!.cashFlow!.spendingIncrease = 'bad'
+    const invalid = evaluateProjection(draft)
+    if (invalid.ok) throw new Error('Invalid increase should fail.')
+    expect(groupEditorIssues(invalid.errors, draft)[0]!.value).toBe('phases')
+  })
+
   it('parses each recipient, start age, nominal first payment and anniversary assumption', () => {
     const result = evaluateProjection(example())
     if (!result.ok) throw new Error(JSON.stringify(result.errors))

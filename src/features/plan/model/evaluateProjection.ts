@@ -1,4 +1,9 @@
-import { runPlanProjection, type PlanIssue } from '../../../domain/plan'
+import {
+  runPlanProjection,
+  type PlanIssue,
+  type AutomaticConversion,
+  type ReturnPeriod,
+} from '../../../domain/plan'
 import {
   parseMoney,
   parsePercentage,
@@ -8,8 +13,14 @@ import type { PlanDraft } from './draft'
 import { parsePlanDraft } from './evaluate'
 import { financeDraft } from './financeDraft'
 import { parseTaxDraft } from './taxDraft'
+import { parseExpenseDrafts } from './expenseEditor'
+import { parseRmdDraft } from './rmdDraft'
 
-export function evaluateProjection(draft: PlanDraft) {
+export function evaluateProjection(
+  draft: PlanDraft,
+  automaticConversion?: AutomaticConversion,
+  returnPath?: readonly ReturnPeriod[],
+) {
   const schedule = parsePlanDraft(draft)
   if (!schedule.ok) return schedule
   const errors: PlanIssue[] = []
@@ -56,9 +67,17 @@ export function evaluateProjection(draft: PlanDraft) {
     }
   })
   const input = {
+    ...(returnPath ? { returnPath } : {}),
+    ...(draft.rmd?.enabled ? { rmd: parseRmdDraft(draft, errors) } : {}),
+    ...(automaticConversion ? { automaticConversion } : {}),
     ...(draft.taxes?.enabled ? { taxes: parseTaxDraft(draft, errors) } : {}),
     schedule: schedule.input,
     incomes,
+    expenses: parseExpenseDrafts(draft, errors),
+    annualSpendingIncreaseRate: parsed(
+      parsePercentage(finance.spendingIncrease ?? '0'),
+      'annualSpendingIncreaseRate',
+    ),
     transfers: (finance.transfers ?? []).map((transfer, index) => ({
       id: transfer.id,
       phaseId: transfer.phaseId,
@@ -95,11 +114,24 @@ export function evaluateProjection(draft: PlanDraft) {
     withdrawalOrder: finance.withdrawalOrder,
     phaseChanges: draft.phases.flatMap((phase, index) => {
       const flow = phase.cashFlow
-      if (!flow || (flow.spending === null && flow.withdrawalOrder === null))
+      if (
+        !flow ||
+        (flow.spending === null &&
+          flow.withdrawalOrder === null &&
+          flow.spendingIncrease == null)
+      )
         return []
       return [
         {
           phaseId: phase.id,
+          ...(flow.spendingIncrease == null
+            ? {}
+            : {
+                annualSpendingIncreaseRate: parsed(
+                  parsePercentage(flow.spendingIncrease),
+                  `phases.${index}.cashFlow.annualSpendingIncreaseRate`,
+                ),
+              }),
           ...(flow.spending === null
             ? {}
             : {

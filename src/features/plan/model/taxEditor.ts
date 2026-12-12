@@ -11,6 +11,8 @@ import {
 } from './taxDraft'
 import { financeDraft, inheritedCashFlow } from './financeDraft'
 import { withdrawalOrderEditor } from './withdrawalOrderEditor'
+import { bracketEditor, type TaxRemovalKind } from './bracketEditor'
+import { newBracketDraft } from './bracketDraft'
 
 const rateFields = [
   {
@@ -34,8 +36,12 @@ export function taxEditor(
   plan: PlanDraft,
   update: (edit: (draft: PlanDraft) => void) => void,
   errors: readonly PlanIssue[],
+  requestRemoval?: (kind: TaxRemovalKind, id: string, label: string) => void,
 ) {
   const taxes = plan.taxes ?? newTaxDraft()
+  const bracketMode = taxes.mode === 'brackets'
+  const defaultBrackets = () =>
+    newBracketDraft(plan.partnerEnabled ? 'married-joint' : 'single')
   function edit(change: (taxes: TaxDraft) => void) {
     update((draft) => {
       draft.taxes ??= newTaxDraft()
@@ -83,6 +89,57 @@ export function taxEditor(
       : 'No accounts selected'
   return {
     enabled: taxes.enabled,
+    bracketMode,
+    modeFields: [
+      {
+        ...editorField(
+          'tax-mode',
+          'Tax calculation method',
+          taxes.mode ?? 'flat',
+          (value) => {
+            if (value !== 'flat' && value !== 'brackets')
+              throw new Error('Unsupported tax calculation method.')
+            edit((taxes) => {
+              taxes.mode = value
+              if (value === 'brackets') taxes.brackets ??= defaultBrackets()
+            })
+          },
+          [
+            { value: 'flat', label: 'Entered flat rates (existing behavior)' },
+            {
+              value: 'brackets',
+              label: 'U.S. federal brackets (planning estimate)',
+            },
+          ],
+        ),
+        help: 'Choose progressive calendar-year brackets or the original flat-rate estimates. Switching modes retains both drafts. Flat phase-rate overrides are ignored in bracket mode; tax-payment orders apply in both.',
+      },
+    ],
+    brackets: bracketMode
+      ? bracketEditor(
+          taxes.brackets ?? defaultBrackets(),
+          (change) =>
+            edit((taxes) => {
+              taxes.brackets ??= defaultBrackets()
+              change(taxes.brackets)
+            }),
+          errors,
+          requestRemoval ??
+            ((kind, id) =>
+              edit((taxes) => {
+                if (!taxes.brackets)
+                  throw new Error('Missing bracket assumptions.')
+                if (kind === 'tax-rule')
+                  taxes.brackets.rules = taxes.brackets.rules.filter(
+                    (rule) => rule.id !== id,
+                  )
+                else
+                  taxes.brackets.deductions = taxes.brackets.deductions.filter(
+                    (deduction) => deduction.id !== id,
+                  )
+              })),
+        )
+      : undefined,
     toggle: (enabled: boolean) =>
       edit((taxes) => {
         taxes.enabled = enabled
@@ -241,7 +298,7 @@ export function taxEditor(
                 orderError(`taxes.phaseRates.${overrideIndex}.paymentOrder`),
                 'tax payment',
               ),
-        rates: rateFields.map(({ key, label, help }) => ({
+        rates: (bracketMode ? [] : rateFields).map(({ key, label, help }) => ({
           id: key,
           label: `Override ${label}`,
           enabled: overrides[key] !== undefined,

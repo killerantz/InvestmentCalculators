@@ -4,6 +4,7 @@ import { editorField as field, type EditorField } from './editorFields'
 import {
   financeDraft,
   inheritedCashFlow,
+  inheritedSpendingIncrease,
   type FinanceDraft,
   type IncomeDraft,
   type CashFlowDraft,
@@ -76,7 +77,19 @@ export function financeEditor(
           }),
         undefined,
         true,
-        'Only enter spending you want these income streams and accounts to fund. Fixed nominal dollars until a phase changes it. Use 0 for an accumulation-only phase.',
+        'Baseline spending at plan start. Scheduled expenses are added separately; do not count them here too. Use 0 for an accumulation-only phase. Phase overrides replace the baseline with dollars at that phase start.',
+      ),
+      field(
+        'annualSpendingIncreaseRate',
+        'Annual baseline spending increase (%)',
+        finance.spendingIncrease ?? '0',
+        (value) =>
+          editFinance((f) => {
+            f.spendingIncrease = value
+          }),
+        undefined,
+        true,
+        'Raises baseline spending after each 12 months from plan start, not each January. Defaults to 0. Phase changes may override the rate; a new baseline amount wins if it starts on an anniversary. Scheduled expenses use their own increases.',
       ),
       field(
         'annualInflationRate',
@@ -172,6 +185,7 @@ export function financeEditor(
     }),
     phases: plan.phases.map((phase, index) => {
       const inherited = inheritedCashFlow(plan, index)
+      const inheritedIncrease = inheritedSpendingIncrease(plan, index)
       const flow = phase.cashFlow ?? { spending: null, withdrawalOrder: null }
       function edit(editFlow: (flow: CashFlowDraft) => void) {
         update((draft) => {
@@ -186,7 +200,30 @@ export function financeEditor(
           edit((f) => {
             f.spending = checked ? inherited.spending : null
           }),
-        spendingInherited: `Monthly spending: $${inherited.spending} (carried forward, nominal dollars)`,
+        spendingInherited: `Baseline setting: $${inherited.spending}, plus any accumulated annual increases. See the projection for actual monthly amounts.`,
+        increaseEnabled: flow.spendingIncrease != null,
+        increaseToggle: (checked: boolean) =>
+          edit((f) => {
+            f.spendingIncrease = checked ? inheritedIncrease : null
+          }),
+        increaseInherited: `Annual baseline spending increase: ${inheritedIncrease}% (carried forward).`,
+        increaseFields: fieldsWithErrors(
+          [
+            field(
+              'annualSpendingIncreaseRate',
+              'Annual baseline spending increase in this phase (%)',
+              flow.spendingIncrease ?? inheritedIncrease,
+              (value) =>
+                edit((f) => {
+                  f.spendingIncrease = value
+                }),
+              undefined,
+              true,
+              'Applies at subsequent plan anniversaries, including this boundary if it is an anniversary. An explicit baseline amount at the same boundary takes precedence. Enter 0 to stop future increases; earlier increases are retained.',
+            ),
+          ],
+          `phases.${index}.cashFlow.`,
+        ),
         fields: fieldsWithErrors(
           [
             field(

@@ -5,6 +5,7 @@ import type { PlanDraft } from './draft'
 import type { ReportOptions } from './planReportView'
 import { inheritedTaxPaymentOrder } from './taxDraft'
 import { inheritedCashFlow } from './financeDraft'
+import { bracketReportView } from './bracketReportView'
 
 export function taxReportView(
   projection: PlanProjection,
@@ -51,14 +52,33 @@ export function taxReportView(
             row.month > (options.year - 1) * 12 &&
             row.month <= options.year * 12,
         )
+  const bracketMode = taxes.brackets !== undefined
   const metrics = [
-    ['ordinaryIncomeCents', 'Ordinary taxable income'],
+    [
+      'ordinaryIncomeCents',
+      bracketMode
+        ? 'Modeled ordinary income before deductions'
+        : 'Ordinary taxable income',
+    ],
     ['ordinaryDividendsCents', 'Of ordinary income: dividends'],
     ['qualifiedDividendsCents', 'Qualified dividends'],
     ['capitalGainsCents', 'Realized gains / losses'],
-    ['ordinaryTaxCents', 'Ordinary-income tax'],
-    ['qualifiedDividendTaxCents', 'Qualified-dividend tax'],
-    ['capitalGainsTaxCents', 'Realized-gain tax'],
+    [
+      'ordinaryTaxCents',
+      bracketMode
+        ? 'Tax caused by ordinary-income events'
+        : 'Ordinary-income tax',
+    ],
+    [
+      'qualifiedDividendTaxCents',
+      bracketMode
+        ? 'Tax caused by qualified-dividend events'
+        : 'Qualified-dividend tax',
+    ],
+    [
+      'capitalGainsTaxCents',
+      bracketMode ? 'Tax caused by realized-gain events' : 'Realized-gain tax',
+    ],
     ['taxAssessedCents', 'Total tax assessed'],
     ['taxPaidCents', 'Tax paid from household funds'],
     ['unpaidTaxCents', 'Unpaid tax (closing liability)'],
@@ -84,6 +104,18 @@ export function taxReportView(
       'Money used to pay estimated tax bills. Paid taxes have already reduced account balances and are not subtracted from them again.',
     unpaidTaxCents:
       'The remaining tax bill at the end of the plan, not the sum of monthly outstanding bills. It is carried forward without interest or penalties and has not yet reduced account balances.',
+  }
+  if (bracketMode) {
+    help.ordinaryIncomeCents =
+      'Ordinary income produced inside the plan, before deductions. Outside income is excluded from this total but included in the separate calendar-year bracket details.'
+    help.ordinaryTaxCents =
+      'Incremental household tax caused by ordinary-income events, including any senior deduction loss and higher taxes on earlier gains/dividends. This attribution follows calculation order, not an isolated annual counterfactual.'
+    help.capitalGainsTaxCents =
+      'Incremental household tax caused by positive realized-gain events, including senior deduction loss. All modeled gains are assumed long-term. Losses do not offset gains.'
+    help.qualifiedDividendTaxCents =
+      'Incremental household tax caused by qualified-dividend events, including senior deduction loss. Gains and qualified dividends share the same preferential bands.'
+    help.qualifiedDividendsCents =
+      'Qualified dividends produced inside the plan, assumed reinvested and already included in total return. They stack with long-term gains above ordinary taxable income.'
   }
   const summary: DataTableProps = {
     caption: 'Estimated tax totals (nominal dollars)',
@@ -129,9 +161,11 @@ export function taxReportView(
       'Starting pooled basis ($)',
       'Ending pooled basis ($)',
       'Realized gains / losses ($)',
-      'Ordinary taxable income ($)',
+      bracketMode
+        ? 'Ordinary income before deductions ($)'
+        : 'Ordinary taxable income ($)',
       'Qualified dividends ($)',
-      'Tax assessed ($)',
+      bracketMode ? 'Tax caused by account events ($)' : 'Tax assessed ($)',
     ],
     rows: (first?.accounts ?? []).map((opening) => {
       const closing = last?.accounts.find(
@@ -174,6 +208,9 @@ export function taxReportView(
   }
   return {
     funding,
+    brackets: taxes.brackets
+      ? bracketReportView(taxes.brackets, draft, options.taxYear)
+      : undefined,
     summary,
     ledger,
     accounts,

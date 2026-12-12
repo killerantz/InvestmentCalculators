@@ -3,6 +3,7 @@ import { formatMoney } from '../../../shared/numbers'
 import type { PlanDraft } from './draft'
 import { formatAge, planAges } from './planAges'
 import { taxReportView } from './taxReportView'
+import { goalResultsView } from './goalDraft'
 import {
   transferAmountLabel,
   transferIncludesPhase,
@@ -11,6 +12,7 @@ import {
 } from './transferPresentation'
 
 export type ReportOptions = {
+  taxYear?: number
   interval: 'annual' | 'monthly'
   year: number
   hiddenSeries: readonly string[]
@@ -119,6 +121,8 @@ export function planReportView(
     ['openingBalanceCents', 'Opening'],
     ['externalContributionsCents', 'External savings'],
     ['incomeCents', 'Social Security / pensions'],
+    ['baselineSpendingCents', 'Baseline spending'],
+    ['scheduledExpenseCents', 'Scheduled expenses'],
     ['requestedSpendingCents', 'Planned spending'],
     ['spendingCents', 'Funded spending'],
     ['shortfallCents', 'Unmet spending'],
@@ -148,6 +152,8 @@ export function planReportView(
   const accountAmounts = amounts.filter(
     (item): item is AccountColumn =>
       item[0] !== 'incomeCents' &&
+      item[0] !== 'baselineSpendingCents' &&
+      item[0] !== 'scheduledExpenseCents' &&
       item[0] !== 'requestedSpendingCents' &&
       item[0] !== 'spendingCents' &&
       item[0] !== 'shortfallCents',
@@ -165,9 +171,144 @@ export function planReportView(
       : `${projection.monthly[month - 1]?.calendarMonth ?? ''} (${ages.describe(month)} at month end)`
   return {
     taxReport,
+    goals: goalResultsView([
+      { id: draft.id, label: draft.label, draft, projection },
+    ]),
+    returnPath: projection.returnPath
+      ? {
+          caption:
+            'Return overrides applied instead of account and phase rates',
+          columns: [
+            'Account',
+            'First projection month',
+            'Last projection month',
+            'Effective annual total return',
+          ],
+          rows: projection.returnPath.map((period, index) => ({
+            id: String(index),
+            cells: [
+              accountName(period.accountId),
+              String(period.startMonth),
+              String(period.endMonth),
+              `${Number((period.annualRate * 100).toFixed(6))}%`,
+            ],
+          })),
+        }
+      : null,
+    rmdReport: projection.rmds
+      ? {
+          hasUnmet: projection.rmds.some(
+            (row) => row.decemberIncluded && row.remainingCents > 0,
+          ),
+          table: {
+            caption:
+              'RMD requirements by calendar year and account (nominal dollars)',
+            columns: [
+              'Year',
+              'Account',
+              'December age',
+              'Divisor',
+              'Prior December balance',
+              'Annual requirement',
+              'Pre-start distributions',
+              'Qualifying modeled distributions',
+              'Of modeled distributions: additional RMD withdrawals',
+              'Remaining at last modeled month',
+              'Year status',
+            ],
+            rows: projection.rmds.map((row) => ({
+              id: `${row.accountId}-${row.calendarYear}`,
+              cells: [
+                String(row.calendarYear),
+                accountName(row.accountId),
+                String(row.age),
+                String(row.divisor),
+                formatMoney(row.referenceBalanceCents),
+                formatMoney(row.requiredCents),
+                formatMoney(row.priorDistributionsCents),
+                formatMoney(row.qualifyingDistributionsCents),
+                formatMoney(row.additionalWithdrawalsCents),
+                formatMoney(row.remainingCents),
+                row.decemberIncluded
+                  ? row.remainingCents > 0
+                    ? 'Unmet at December'
+                    : 'Met by December'
+                  : 'Partial: December not modeled',
+              ],
+            })),
+          },
+        }
+      : null,
     phaseMarkers,
     planEndSummary: ages.endSummary,
     version: projection.engineVersion,
+    expenseSummary: {
+      caption:
+        'Scheduled expenses: requested costs, not individually allocated funding',
+      columns: [
+        'Expense',
+        'Frequency',
+        'Timing (anchored age)',
+        'Requested over plan ($)',
+      ],
+      rows: (draft.finance?.expenses ?? []).map((expense) => ({
+        id: expense.id,
+        cells: [
+          expense.label,
+          expense.frequency === 'once'
+            ? 'One-time'
+            : expense.frequency === 'annual'
+              ? 'Annual'
+              : 'Monthly',
+          `${expense.person}: ${expense.years}y ${expense.months}m${expense.frequency === 'once' ? ' only' : expense.endEnabled ? ` to ${expense.endYears}y ${expense.endMonths}m (end exclusive)` : ' through plan end'}`,
+          formatMoney(
+            projection.monthly.reduce((total, row) => {
+              const cost = row.expenses.find(
+                (item) => item.expenseId === expense.id,
+              )
+              if (!cost)
+                throw new Error(
+                  'Every monthly row must contain every configured expense.',
+                )
+              return total + cost.requestedCents
+            }, 0),
+          ),
+        ],
+      })),
+    },
+    expenseLedger: {
+      caption: 'Individual scheduled expenses requested ($)',
+      columns: [
+        'Period',
+        ...(draft.finance?.expenses ?? []).map((expense) => expense.label),
+      ],
+      rows: rows.map((row) => {
+        const months =
+          'calendarMonth' in row
+            ? [row]
+            : projection.monthly.slice(row.startMonth - 1, row.endMonth)
+        return {
+          id: period(row),
+          cells: [
+            period(row),
+            ...(draft.finance?.expenses ?? []).map((expense) =>
+              formatMoney(
+                months.reduce((sum, month) => {
+                  const cost = month.expenses.find(
+                    (item) => item.expenseId === expense.id,
+                  )
+                  if (!cost)
+                    throw new Error(
+                      'Every monthly row must contain every configured expense.',
+                    )
+                  return sum + cost.requestedCents
+                }, 0),
+              ),
+            ),
+          ],
+        }
+      }),
+    },
     firstShortfall: event(projection.firstShortfallMonth),
     hasShortfall: projection.firstShortfallMonth !== null,
     hasTransferShortfall: projection.totals.transferShortfallCents > 0,
@@ -190,6 +331,15 @@ export function planReportView(
           'Social Security / pension income received',
           projection.totals.incomeCents,
         ],
+        [
+          'Baseline spending requested',
+          projection.totals.baselineSpendingCents,
+        ],
+        [
+          'Scheduled expenses requested',
+          projection.totals.scheduledExpenseCents,
+        ],
+        ['Total spending requested', projection.totals.requestedSpendingCents],
         ['Spending funded', projection.totals.spendingCents],
         ['Unmet spending', projection.totals.shortfallCents],
         ['Growth earned before fees', projection.totals.growthCents],

@@ -15,8 +15,29 @@ exports. Removing a name from a real financial record does not make it synthetic
 
 ## Local storage conventions
 
-Prefer a private location outside the repository and its build context. No runtime
-persistence mechanism is implemented or selected yet.
+Prefer a private location outside the repository and its build context. The life-phase
+planner supports explicit local JSON file downloads and loading; it does not autosave
+financial data to browser storage or a server. Standalone growth and portfolio
+worksheets remain in memory only.
+
+**Save active plan** requests an unencrypted download containing the active plan's
+inputs, disabled assumptions, and strategy variants, but not calculated reports.
+The generic filename `life-phase-plan.private.json` avoids exposing account or plan
+names in the suggested filename; the file contents are still sensitive.
+Your browser controls the final download location. Do not use a public repository
+or shared/synced folder unless you understand and accept who can access it.
+
+Loading reads only a file you select, in the browser. It does not upload data, change
+the original file, or overwrite an open plan. The loader checks the supported format
+and version, nested draft structure, and a 2 MiB size limit. It preserves unfinished
+financial inputs for later editing. File contents and paths are not logged or
+included in error messages. Loading is not a tax or financial validation.
+
+There is no automatic backup or recovery. Save each plan separately and save again
+after edits. Reloading clears the in-memory financial drafts; to recover saved work,
+load your private file and recalculate. To remove saved data, delete the downloaded
+files and any copies, backups, recycle-bin entries, or synced versions yourself.
+The app cannot delete files from your disk or control your browser's download history.
 
 If local working files must be kept in the workspace, `.local/` is the designated
 ignored scratch directory. For example:
@@ -77,8 +98,8 @@ Coordinate any history cleanup separately rather than assuming the ignore file r
 
 ## Future application privacy requirements
 
-- Choose browser-local, encrypted file, or hosted persistence before implementing saves.
-- Define data export, deletion, retention, backup, and recovery behavior.
+- Revisit encryption, access control, and retention before adding browser-storage or hosted persistence.
+- Define migration, backup, and recovery behavior before adding automatic saves or revision history.
 - Keep personal values out of URLs, analytics, console logs, errors, and shared links.
 - Require explicit approval before sending selected scenario data to an AI provider.
 - Send the minimum necessary data and explain what leaves the device.

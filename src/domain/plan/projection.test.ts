@@ -13,6 +13,7 @@ import {
   type PlanProjection,
   type PlanProjectionInput,
   type PlanTransferRow,
+  type PlannedExpense,
 } from './index'
 
 function at<T>(items: readonly T[], index: number): T {
@@ -164,6 +165,261 @@ function rejected(value: unknown, path: string) {
   expect(result.errors).toContainEqual({ path, message: expect.any(String) })
 }
 
+function expense(overrides: Partial<PlannedExpense> = {}): PlannedExpense {
+  return {
+    id: 'travel',
+    label: 'Travel',
+    person: 'primary',
+    startAgeMonths: 720,
+    endAgeMonths: null,
+    frequency: 'monthly',
+    amountCents: 100,
+    annualIncreaseRate: 0,
+    ...overrides,
+  }
+}
+
+describe('spending increases and scheduled expenses', () => {
+  it('preserves old results with omitted options and increases only on plan anniversaries', () => {
+    const value = input({ monthlySpendingCents: 100 })
+    expect(project(value)).toEqual(
+      project({ ...value, annualSpendingIncreaseRate: 0, expenses: [] }),
+    )
+    value.schedule.horizonMonths = 25
+    value.annualSpendingIncreaseRate = 0.1
+    value.annualInflationRate = 0.5
+    const result = project(value)
+    expect(result.monthly[1]!.calendarMonth).toBe('2025-01')
+    expect(
+      result.monthly.slice(0, 12).map((row) => row.baselineSpendingCents),
+    ).toEqual(Array(12).fill(100))
+    expect(result.monthly[12]!.baselineSpendingCents).toBe(110)
+    expect(result.monthly[24]!.baselineSpendingCents).toBe(121)
+    expect(result.annual.map((row) => row.baselineSpendingCents)).toEqual([
+      1200, 1320, 121,
+    ])
+    expect(result.totals.requestedSpendingCents).toBe(2641)
+  })
+
+  it('carries rate overrides, preserves prior increases and lets amount resets win anniversary ties', () => {
+    const value = input({
+      monthlySpendingCents: 100,
+      annualSpendingIncreaseRate: 0.1,
+    })
+    value.schedule.horizonMonths = 49
+    value.schedule.phases = [
+      phase('now', 0),
+      phase('raise', 6),
+      phase('reset', 12),
+      phase('stop', 25),
+      phase('carry', 37),
+    ]
+    value.phaseChanges = [
+      { phaseId: 'raise', annualSpendingIncreaseRate: 0.2 },
+      { phaseId: 'reset', monthlySpendingCents: 200 },
+      { phaseId: 'stop', annualSpendingIncreaseRate: 0 },
+    ]
+    const result = project(value)
+    expect(
+      [6, 12, 24, 36, 48].map(
+        (index) => result.monthly[index]!.baselineSpendingCents,
+      ),
+    ).toEqual([100, 200, 240, 240, 240])
+    value.phaseChanges = [
+      { phaseId: 'raise', monthlySpendingCents: 300 },
+      { phaseId: 'reset', annualSpendingIncreaseRate: 0.2 },
+    ]
+    expect(project(value).monthly[12]!.baselineSpendingCents).toBe(360)
+    value.phaseChanges = [{ phaseId: 'reset', monthlySpendingCents: 0 }]
+    expect(project(value).monthly[24]!.baselineSpendingCents).toBe(0)
+  })
+
+  it('charges one-time, annual and monthly expenses at exact age boundaries including partner ages', () => {
+    const value = input({
+      monthlySpendingCents: 10,
+      expenses: [
+        expense({
+          id: 'once',
+          label: 'Once',
+          frequency: 'once',
+          startAgeMonths: 721,
+          amountCents: 500,
+        }),
+        expense({
+          id: 'annual',
+          label: 'Annual',
+          frequency: 'annual',
+          person: 'partner',
+          startAgeMonths: 697,
+          amountCents: 1000,
+          annualIncreaseRate: 0.1,
+        }),
+        expense({
+          id: 'monthly',
+          label: 'Monthly',
+          startAgeMonths: 721,
+          endAgeMonths: 723,
+          amountCents: 200,
+        }),
+      ],
+    })
+    value.schedule.horizonMonths = 15
+    const result = project(value)
+    expect(result.monthly.map((row) => row.scheduledExpenseCents)).toEqual([
+      0,
+      1700,
+      200,
+      ...Array(10).fill(0),
+      1100,
+      0,
+    ])
+    expect(result.totals).toMatchObject({
+      baselineSpendingCents: 150,
+      scheduledExpenseCents: 3000,
+      requestedSpendingCents: 3150,
+    })
+    expect(
+      result.monthly[1]!.expenses.map((row) => row.requestedCents),
+    ).toEqual([500, 1000, 200])
+    expect(result.annual.map((row) => row.scheduledExpenseCents)).toEqual([
+      1900, 1100,
+    ])
+    result.monthly.forEach(reconcileHousehold)
+  })
+
+  it('respects original anniversaries for recurring expenses starting before the plan without replaying one-time costs', () => {
+    const value = input({
+      expenses: [
+        expense({ startAgeMonths: 707, annualIncreaseRate: 0.1 }),
+        expense({
+          id: 'annual',
+          label: 'Annual',
+          startAgeMonths: 707,
+          frequency: 'annual',
+          annualIncreaseRate: 0.1,
+        }),
+        expense({
+          id: 'past',
+          label: 'Past',
+          startAgeMonths: 719,
+          frequency: 'once',
+          amountCents: 500,
+        }),
+        expense({
+          id: 'future',
+          label: 'Future',
+          startAgeMonths: 800,
+          frequency: 'once',
+        }),
+      ],
+    })
+    const result = project(value)
+    expect(
+      result.monthly[0]!.expenses.map((row) => row.requestedCents),
+    ).toEqual([110, 0, 0, 0])
+    expect(
+      result.monthly[11]!.expenses.map((row) => row.requestedCents),
+    ).toEqual([121, 121, 0, 0])
+    expect(
+      result.monthly[23]!.expenses.map((row) => row.requestedCents),
+    ).toEqual([133, 133, 0, 0])
+  })
+
+  it('funds added expenses through the same spending and separate tax orders', () => {
+    const value = input({
+      monthlySpendingCents: 1000,
+      expenses: [expense({ amountCents: 1000, frequency: 'once' })],
+      withdrawalOrder: ['ira'],
+      taxes: {
+        ordinaryRate: 0.2,
+        capitalGainsRate: 0,
+        qualifiedDividendRate: 0,
+        accounts: [],
+        incomes: [],
+        phaseRates: [],
+        paymentOrder: ['cash'],
+      },
+    })
+    value.schedule.horizonMonths = 2
+    value.schedule.accounts = [account('cash', 1000), account('ira', 3000)]
+    const result = project(value)
+    expect(result.monthly.map((row) => row.spendingCents)).toEqual([2000, 1000])
+    expect(result.taxes!.monthly.map((row) => row.taxPaidCents)).toEqual([
+      400, 200,
+    ])
+    expect(result.totals.closingBalanceCents).toBe(400)
+    value.withdrawalOrder = []
+    const unfunded = project(value)
+    expect(unfunded.monthly.map((row) => row.shortfallCents)).toEqual([
+      2000, 1000,
+    ])
+    expect(unfunded.totals.closingBalanceCents).toBe(4000)
+  })
+
+  it('rejects invalid ages, references, repeats, unsupported fields and one-time escalation', () => {
+    for (const [changes, path] of [
+      [{ endAgeMonths: 720 }, 'endAgeMonths'],
+      [{ startAgeMonths: 1.5 }, 'startAgeMonths'],
+      [{ endAgeMonths: undefined }, 'endAgeMonths'],
+      [{ amountCents: -1 }, 'amountCents'],
+      [{ annualIncreaseRate: -0.1 }, 'annualIncreaseRate'],
+      [{ frequency: 'weekly' }, 'frequency'],
+      [{ unknown: true }, 'unknown'],
+    ] as const)
+      rejected(
+        { ...input(), expenses: [{ ...expense(), ...changes }] },
+        `expenses.0.${path}`,
+      )
+    rejected(
+      input({
+        expenses: [expense({ frequency: 'once', annualIncreaseRate: 0.1 })],
+      }),
+      'expenses.0',
+    )
+    rejected(input({ expenses: [expense(), expense()] }), 'expenses.1.id')
+    rejected(
+      input({ expenses: [expense(), expense({ id: 'other' })] }),
+      'expenses.1.label',
+    )
+    const partner = input({ expenses: [expense({ person: 'partner' })] })
+    partner.schedule.partnerAgeMonths = null
+    rejected(partner, 'expenses.0.person')
+    for (const rate of [-1, NaN, Infinity, undefined, '5'])
+      rejected(
+        { ...input(), annualSpendingIncreaseRate: rate },
+        'annualSpendingIncreaseRate',
+      )
+    rejected(
+      input({
+        phaseChanges: [{ phaseId: 'now', annualSpendingIncreaseRate: -1 }],
+      }),
+      'phases.0.cashFlow.annualSpendingIncreaseRate',
+    )
+    rejected({ ...input(), expenses: null }, 'expenses')
+  })
+
+  it('rejects overflowing increases and combined spending instead of returning partial results', () => {
+    rejected(
+      input({
+        monthlySpendingCents: 100,
+        annualSpendingIncreaseRate: Number.MAX_VALUE,
+      }),
+      'calculation',
+    )
+    rejected(
+      input({
+        expenses: [expense({ amountCents: Number.MAX_SAFE_INTEGER })],
+        monthlySpendingCents: 1,
+      }),
+      'calculation',
+    )
+    rejected(
+      input({ expenses: [expense({ annualIncreaseRate: Number.MAX_VALUE })] }),
+      'calculation',
+    )
+  })
+})
+
 function freezeDeep(value: unknown): void {
   if (value && typeof value === 'object') {
     Object.freeze(value)
@@ -243,7 +499,7 @@ describe('phased household financial projection', () => {
     const value = input()
     value.schedule.horizonMonths = 14
     const result = project(value)
-    expect(result.engineVersion).toBe('plan-projection-1.5.0')
+    expect(result.engineVersion).toBe('plan-projection-1.10.0')
     const compiled = compilePlan(value.schedule)
     if (!compiled.ok) throw new Error('Expected compiled schedule')
     expect(result.schedule).toEqual(compiled.plan)
@@ -277,6 +533,8 @@ describe('phased household financial projection', () => {
       openingBalanceCents: 10_000,
       externalContributionsCents: 0,
       incomeCents: 0,
+      baselineSpendingCents: 0,
+      scheduledExpenseCents: 0,
       requestedSpendingCents: 0,
       spendingCents: 0,
       shortfallCents: 0,

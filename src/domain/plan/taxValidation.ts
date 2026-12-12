@@ -7,6 +7,7 @@ import type {
 import type { PlanInput, PlanIssue } from './types'
 import { collection, money, object, text } from './validation'
 import { accountOrder } from './orderValidation'
+import { parseBrackets } from './bracketValidation'
 
 const rateKeys = [
   'ordinaryRate',
@@ -44,10 +45,21 @@ export function parseTaxes(
   const fields = object(
     value,
     'taxes',
-    [...rateKeys, 'accounts', 'incomes', 'phaseRates', 'paymentOrder'],
+    [
+      ...rateKeys,
+      'accounts',
+      'incomes',
+      'phaseRates',
+      'paymentOrder',
+      'brackets',
+    ],
     errors,
   )
   if (!fields) return undefined
+  const brackets =
+    fields.brackets === undefined
+      ? undefined
+      : parseBrackets(fields.brackets, schedule, errors)
   const fundingIds = schedule
     ? new Set(schedule.accounts.map((account) => account.id))
     : undefined
@@ -246,6 +258,7 @@ export function parseTaxes(
   if (!accounts || !taxIncomes || !phaseRates) return undefined
   return {
     ...rates,
+    ...(brackets === undefined ? {} : { brackets }),
     accounts,
     incomes: taxIncomes,
     phaseRates,

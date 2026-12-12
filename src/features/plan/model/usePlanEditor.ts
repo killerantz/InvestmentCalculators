@@ -6,6 +6,7 @@ import {
   emptyChange,
   inheritedSettings,
   newAccount,
+  planContainsId,
   removeAccount,
   removePhase,
   type PlanDraft,
@@ -17,11 +18,18 @@ import { editorSections, groupEditorIssues } from './editorValidation'
 import { editorField as field, type EditorField } from './editorFields'
 import { evaluateProjection } from './evaluateProjection'
 import { financeEditor } from './financeEditor'
-import { financeDraft } from './financeDraft'
+import { financeDraft, newExpense } from './financeDraft'
+import { expenseEditor } from './expenseEditor'
 import { usePlanReport } from './usePlanReport'
 import { transferEditor } from './transferEditor'
 import { historicalBalanceContext } from './transferPresentation'
 import { taxEditor } from './taxEditor'
+import { usePlanComparison } from './usePlanComparison'
+import { usePlanFiles } from './usePlanFiles'
+import { rmdEditor } from './rmdEditor'
+import { useStressTests } from './useStressTests'
+import { goalEditor } from './goalEditor'
+import { useGoalExperiments } from './useGoalExperiments'
 
 type Option = { value: string; label: string }
 export type { EditorField } from './editorFields'
@@ -61,11 +69,19 @@ export function usePlanEditor() {
   const [plans, setPlans] = useState<PlanDraft[]>(() => [createExamplePlan()])
   const [selected, setSelected] = useState('example')
   const [tab, setTab] = useState('household')
+  const [showRmdFactors, setShowRmdFactors] = useState(false)
   const [outcome, setOutcome] = useState<
     (ReturnType<typeof evaluateProjection> & { request?: number }) | null
   >(null)
   const [pendingRemoval, setPendingRemoval] = useState<{
-    kind: 'account' | 'phase' | 'income' | 'transfer'
+    kind:
+      | 'account'
+      | 'phase'
+      | 'income'
+      | 'transfer'
+      | 'expense'
+      | 'tax-rule'
+      | 'tax-deduction'
     id: string
     label: string
   } | null>(null)
@@ -76,6 +92,18 @@ export function usePlanEditor() {
     [plan, outcome],
   )
   const report = usePlanReport(outcome?.ok ? outcome.projection : null, plan)
+  const comparison = usePlanComparison(plan, update)
+  const stressTests = useStressTests(plan, update)
+  const goalExperiments = useGoalExperiments(plan, update, addPlan)
+  const files = usePlanFiles(plan, addPlan)
+  function addPlan(loaded: PlanDraft) {
+    const copy = { ...loaded, id: id('plan') }
+    setPlans((current) => [...current, copy])
+    setSelected(copy.id)
+    setOutcome(null)
+    setPendingRemoval(null)
+    setTab('household')
+  }
   if (!plan) throw new Error('The selected plan must exist.')
   const currentSchedule = evaluatePlan(plan)
   const currentScheduleView = currentSchedule.ok
@@ -137,7 +165,13 @@ export function usePlanEditor() {
     )
     setPendingRemoval(null)
   }
-  const id = (prefix: string) => `${prefix}-${++sequence.current}`
+  function id(prefix: string): string {
+    let candidate: string
+    do {
+      candidate = `${prefix}-${++sequence.current}`
+    } while (plans.some((item) => planContainsId(item, candidate)))
+    return candidate
+  }
   function rateFields(
     value: RateDraft,
     updateRate: (key: keyof RateDraft, value: string) => void,
@@ -438,8 +472,37 @@ export function usePlanEditor() {
     setPendingRemoval({ kind: 'income', id: income.id, label: income.label }),
   )
   return {
+    files,
+    goals: goalEditor(plan, update),
+    goalExperiments,
+    stressTests,
+    comparison,
     finances,
-    taxes: taxEditor(plan, update, validationErrors),
+    expenses: expenseEditor(plan, update, validationErrors, (expense) =>
+      setPendingRemoval({
+        kind: 'expense',
+        id: expense.id,
+        label: expense.label,
+      }),
+    ),
+    addExpense: () => {
+      const expenseId = id('expense')
+      update((draft) => {
+        draft.finance ??= financeDraft(draft)
+        draft.finance.expenses ??= []
+        draft.finance.expenses.push(newExpense(expenseId))
+      })
+    },
+    rmd: rmdEditor(
+      plan,
+      update,
+      validationErrors,
+      showRmdFactors,
+      setShowRmdFactors,
+    ),
+    taxes: taxEditor(plan, update, validationErrors, (kind, id, label) =>
+      setPendingRemoval({ kind, id, label }),
+    ),
     transfers: transferEditor(
       plan,
       update,
@@ -602,6 +665,26 @@ export function usePlanEditor() {
           draft.finance ??= financeDraft(draft)
           draft.finance.transfers = (draft.finance.transfers ?? []).filter(
             (transfer) => transfer.id !== pendingRemoval.id,
+          )
+        } else if (
+          pendingRemoval.kind === 'tax-rule' ||
+          pendingRemoval.kind === 'tax-deduction'
+        ) {
+          if (!draft.taxes?.brackets)
+            throw new Error('Missing bracket assumptions.')
+          if (pendingRemoval.kind === 'tax-rule')
+            draft.taxes.brackets.rules = draft.taxes.brackets.rules.filter(
+              (rule) => rule.id !== pendingRemoval.id,
+            )
+          else
+            draft.taxes.brackets.deductions =
+              draft.taxes.brackets.deductions.filter(
+                (deduction) => deduction.id !== pendingRemoval.id,
+              )
+        } else if (pendingRemoval.kind === 'expense') {
+          draft.finance ??= financeDraft(draft)
+          draft.finance.expenses = (draft.finance.expenses ?? []).filter(
+            (expense) => expense.id !== pendingRemoval.id,
           )
         } else {
           draft.finance ??= financeDraft(draft)
