@@ -20,6 +20,16 @@ planner supports explicit local JSON file downloads and loading; it does not aut
 financial data to browser storage or a server. Standalone growth and portfolio
 worksheets remain in memory only.
 
+Asset library & mixes also supports explicit local file downloads. Its
+`asset-library.private.json` file contains asset research, source references,
+historical observations, unfinished inputs, and portfolio-mix assumptions, but
+not calculated reports. The same private-location guidance applies. Imports
+validate the versioned structure, references and 2 MiB limit, with at most
+200 assets and 20 mixes. Unlike life-phase imports, a library import replaces
+the open research workspace only after explicit confirmation. Cancel preserves
+the open library. The workspace performs no external data refresh, provider
+requests, browser-storage writes or automatic saves.
+
 **Save active plan** requests an unencrypted download containing the active plan's
 inputs, disabled assumptions, and strategy variants, but not calculated reports.
 The generic filename `life-phase-plan.private.json` avoids exposing account or plan

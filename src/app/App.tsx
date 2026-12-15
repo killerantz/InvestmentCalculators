@@ -12,6 +12,7 @@ import { FoundationPage, ConfirmationPreview } from '@features/foundation'
 import { GrowthPlanner } from '@features/growth'
 import { PlanEditor } from '@features/plan'
 import { PortfolioPlanner } from '@features/portfolio'
+import { ResearchWorkspace } from '@features/research'
 import { useThemeMode } from './useThemeMode'
 
 export function App() {
@@ -20,6 +21,7 @@ export function App() {
   const [showFoundation, setShowFoundation] = useState(false)
   const [showPlan, setShowPlan] = useState(true)
   const [showPortfolio, setShowPortfolio] = useState(false)
+  const [showResearch, setShowResearch] = useState(false)
   const [previewYear, setPreviewYear] = useState(1)
   const [previewText, setPreviewText] = useState('Illustrative label')
   return (
@@ -28,8 +30,11 @@ export function App() {
         controls={
           <Row>
             <Button
-              aria-pressed={showPlan && !showFoundation && !showPortfolio}
+              aria-pressed={
+                showPlan && !showFoundation && !showPortfolio && !showResearch
+              }
               onClick={() => {
+                setShowResearch(false)
                 setShowPlan(true)
                 setShowPortfolio(false)
                 setShowFoundation(false)
@@ -38,8 +43,11 @@ export function App() {
               Life-phase plan
             </Button>
             <Button
-              aria-pressed={!showPlan && !showFoundation && !showPortfolio}
+              aria-pressed={
+                !showPlan && !showFoundation && !showPortfolio && !showResearch
+              }
               onClick={() => {
+                setShowResearch(false)
                 setShowPlan(false)
                 setShowPortfolio(false)
                 setShowFoundation(false)
@@ -48,13 +56,23 @@ export function App() {
               Growth comparison
             </Button>
             <Button
-              aria-pressed={showPortfolio && !showFoundation}
+              aria-pressed={showPortfolio && !showFoundation && !showResearch}
               onClick={() => {
+                setShowResearch(false)
                 setShowPortfolio(true)
                 setShowFoundation(false)
               }}
             >
               Portfolio &amp; taxes
+            </Button>
+            <Button
+              aria-pressed={showResearch && !showFoundation}
+              onClick={() => {
+                setShowResearch(true)
+                setShowFoundation(false)
+              }}
+            >
+              Asset library &amp; mixes
             </Button>
             <Button
               aria-pressed={showFoundation}
@@ -81,14 +99,25 @@ export function App() {
             <ConfirmationPreview />
           </Stack>
         </ViewPanel>
-        <ViewPanel active={!showFoundation && showPlan && !showPortfolio}>
+        <ViewPanel
+          active={
+            !showFoundation && showPlan && !showPortfolio && !showResearch
+          }
+        >
           <PlanEditor />
         </ViewPanel>
-        <ViewPanel active={!showFoundation && !showPlan && !showPortfolio}>
+        <ViewPanel
+          active={
+            !showFoundation && !showPlan && !showPortfolio && !showResearch
+          }
+        >
           <GrowthPlanner />
         </ViewPanel>
-        <ViewPanel active={!showFoundation && showPortfolio}>
+        <ViewPanel active={!showFoundation && showPortfolio && !showResearch}>
           <PortfolioPlanner />
+        </ViewPanel>
+        <ViewPanel active={!showFoundation && showResearch}>
+          <ResearchWorkspace />
         </ViewPanel>
       </AppShell>
     </ThemeProvider>

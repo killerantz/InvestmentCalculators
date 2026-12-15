@@ -60,6 +60,36 @@ tools/eslint/              Executable architecture and token policies
 docs/                     Requirements and contributor guidance
 ```
 
+## Asset library and portfolio mixes
+
+The Asset library & mixes workspace adds local-first investment research.
+Enter assets, dated fundamentals, sources, governance notes and separate future
+price-growth/distribution assumptions. Select assets for side-by-side comparisons.
+Optional consecutive monthly total-return index observations support common-window
+return, volatility, month-end drawdown and correlation comparisons; these are not
+forecasts. Enter history as `2025-01:100, 2025-02:102`, using a sourced,
+split-adjusted and distribution-reinvested index in a common currency.
+
+Build and duplicate portfolio mixes to compare independent allocations of the
+same starting investment and contributions, with no/December/drift rebalancing.
+The existing taxable portfolio engine supplies nominal USD outcomes, estimated
+taxes, turnover and an optional final-balance target gap. Each mix starts invested
+at target weights with basis equal to value. Constant price-growth assumptions
+exclude distributions and already reflect ongoing fund expenses; the recorded
+expense ratio is informational, not another deduction. Historical comparisons
+are separate from forward scenarios. These scenarios do not estimate probability,
+future diversification benefits, or tax-deferred/Roth account placement.
+
+Save library and mixes to a private JSON file and import that versioned file
+after confirmation to replace the open workspace. Incomplete drafts are retained;
+comparisons and calculations validate inputs. There is no API access, automatic
+ranking, browser storage or autosave. Files are unencrypted and limited to 2 MiB,
+200 assets and 20 mixes. Use the synthetic example to explore the workflow without
+entering personal data. API refresh, candidate screening, historical portfolio
+replay, probabilistic simulation and life-phase integration remain future work.
+
+## Life-phase planning
+
 The landing page builds an age-based life-phase plan using synthetic examples.
 Enter household ages at a planning start month, list accounts, and change their
 instructions at age-based phase boundaries. Settings carry forward unless overridden.

@@ -399,7 +399,7 @@ follow the user's review without blocking the next engine design.
 
 The first portfolio slice now implements the agreed return decomposition, dividend
 cash routing, pooled-basis approximation, and entered-rate tax boundary. Detailed
-asset research and stochastic simulation can follow without coupling data providers
+API-backed asset research and stochastic simulation can follow without coupling data providers
 or random paths to the core accounting model.
 
 ### Approved first portfolio-tax slice
@@ -435,6 +435,16 @@ timing, cent rounding, settlement, and exclusions.
 
 Live data acquisition, asset-selection rankings, retirement-spending integration,
 and stochastic simulations are subsequent capabilities, not implied by this approval.
+
+The local-first Asset library & mixes workspace now implements manual asset
+research, sourced snapshots and notes, optional monthly total-return index
+comparisons, and independent deterministic allocation/rebalancing scenarios.
+Versioned private JSON files retain the library and mixes. Historical comparisons
+use a common window and currency; forward scenarios use separate entered
+price-growth/distribution assumptions and the taxable portfolio engine.
+This does not implement live refresh, automated candidate discovery, historical
+portfolio replay, tax-deferred/Roth placement simulation, probabilistic outcomes,
+or integration with life-phase goals.
 
 ### Milestone outline
 

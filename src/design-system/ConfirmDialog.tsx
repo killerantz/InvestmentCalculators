@@ -15,12 +15,16 @@ export function ConfirmDialog({
   children,
   onConfirm,
   onCancel,
+  confirmLabel = 'Confirm removal',
+  cancelLabel = 'Cancel removal',
 }: {
   open: boolean
   title: string
   children: ReactNode
   onConfirm: () => void
   onCancel: () => void
+  confirmLabel?: string
+  cancelLabel?: string
 }) {
   const descriptionId = useId()
   return (
@@ -35,9 +39,9 @@ export function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogContent id={descriptionId}>{children}</DialogContent>
           <DialogActions>
-            <Button onClick={onCancel}>Cancel removal</Button>
+            <Button onClick={onCancel}>{cancelLabel}</Button>
             <Button appearance="primary" onClick={onConfirm}>
-              Confirm removal
+              {confirmLabel}
             </Button>
           </DialogActions>
         </DialogBody>
