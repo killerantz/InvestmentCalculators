@@ -27,8 +27,28 @@ not calculated reports. The same private-location guidance applies. Imports
 validate the versioned structure, references and 2 MiB limit, with at most
 200 assets and 20 mixes. Unlike life-phase imports, a library import replaces
 the open research workspace only after explicit confirmation. Cancel preserves
-the open library. The workspace performs no external data refresh, provider
-requests, browser-storage writes or automatic saves.
+the open library. There are no browser-storage writes or automatic saves.
+Version 2 files also preserve applied provider observations and their provenance;
+version 1 files remain readable.
+
+Optional provider refresh is explicit and local-server-only. The server loads
+`FMP_API_KEY` and `TWELVE_DATA_API_KEY` (Twelve Data) from the ignored environment files.
+Keys stay server-side and are used only with fixed provider endpoints. The client
+can send only a provider, symbol and exchange, not arbitrary URLs or credentials.
+Holdings, balances, research notes and portfolio assumptions are not sent to
+providers. Refresh does not send anything to an AI service.
+
+The API accepts only same-origin, loopback requests carrying its application
+header. Credentials are not returned in status, errors, library exports or
+browser assets. Provider bodies and credential-bearing URLs are not logged or
+echoed in errors. Quotes and ratios cache in server memory only, with bounded
+entries and expiry. Restarting clears that cache and the approximate local
+request counters. Providers receive the requested identifiers, API credentials
+and server network address under their own privacy and licensing terms.
+
+Static hosting has no refresh backend. Before public deployment, design
+authentication, rate limits, privacy and market-data display/redistribution rights;
+do not expose the development server or remove the loopback safeguards as a shortcut.
 
 **Save active plan** requests an unencrypted download containing the active plan's
 inputs, disabled assumptions, and strategy variants, but not calculated reports.

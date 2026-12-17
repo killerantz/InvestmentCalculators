@@ -4,6 +4,7 @@ import {
   type MixDraft,
   type ResearchDraft,
 } from './library'
+import { isMarketObservations } from '../../../shared/marketData'
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string }
 const format = 'investment-calculators-asset-library'
@@ -32,13 +33,15 @@ function uniqueIds(items: readonly { id: string }[]): boolean {
 }
 function isAsset(value: unknown): value is AssetDraft {
   return (
-    strings(value, [
-      'id',
-      'kind',
-      'payoutType',
-      ...assetFields.map((field) => field.key),
-    ]) &&
     record(value) &&
+    strings(
+      Object.fromEntries(
+        Object.entries(value).filter(([key]) => key !== 'marketData'),
+      ),
+      ['id', 'kind', 'payoutType', ...assetFields.map((field) => field.key)],
+    ) &&
+    record(value) &&
+    (!('marketData' in value) || isMarketObservations(value.marketData)) &&
     ['stock', 'etf', 'mutual-fund', 'bond'].includes(String(value.kind)) &&
     ['stock', 'bond'].includes(String(value.payoutType))
   )
@@ -101,7 +104,7 @@ function isResearch(value: unknown): value is ResearchDraft {
 export function serializeLibrary(draft: ResearchDraft): Result<string> {
   if (!isResearch(draft)) return { ok: false, error: malformed }
   const text =
-    JSON.stringify({ format, version: 1, library: draft }, null, 2) + '\n'
+    JSON.stringify({ format, version: 2, library: draft }, null, 2) + '\n'
   return new TextEncoder().encode(text).byteLength > maximumLibraryBytes
     ? { ok: false, error: tooLarge }
     : { ok: true, value: text }
@@ -126,7 +129,7 @@ export function parseLibrary(text: string): Result<ResearchDraft> {
     !record(value) ||
     Object.keys(value).length !== 3 ||
     value.format !== format ||
-    value.version !== 1 ||
+    (value.version !== 1 && value.version !== 2) ||
     !isResearch(value.library)
   )
     return { ok: false, error: malformed }

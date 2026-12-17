@@ -442,7 +442,12 @@ comparisons, and independent deterministic allocation/rebalancing scenarios.
 Versioned private JSON files retain the library and mixes. Historical comparisons
 use a common window and currency; forward scenarios use separate entered
 price-growth/distribution assumptions and the taxable portfolio engine.
-This does not implement live refresh, automated candidate discovery, historical
+Optional local provider refresh now adds reviewed FMP profile/TTM-ratio snapshots
+and Twelve Data quotes through a loopback-only server. Keys are server-side,
+requests are cached and locally budgeted, and applied fields retain provenance.
+Provider plan restrictions remain explicit; missing data never clears existing
+research. Historical total-return indexes and forward assumptions remain separate.
+This does not implement automatic refresh, automated candidate discovery, historical
 portfolio replay, tax-deferred/Roth placement simulation, probabilistic outcomes,
 or integration with life-phase goals.
 

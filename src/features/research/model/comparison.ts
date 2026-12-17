@@ -8,6 +8,7 @@ import type {
 } from '../../../domain/research/history'
 import type { ComparisonChartProps, DataTableProps } from '@ui'
 import type { AssetDraft } from './library'
+import { marketFields } from '../../../shared/marketData'
 
 export const percent = (value: number) => `${(value * 100).toFixed(2)}%`
 export function finiteNumber(text: string): number | undefined {
@@ -63,15 +64,18 @@ export function compareAssets(assets: readonly AssetDraft[]) {
         )
     }
   }
-  const snapshotFields: readonly (readonly [keyof AssetDraft, string])[] = [
+  const snapshotFields: readonly (readonly [
+    Exclude<keyof AssetDraft, 'marketData'>,
+    string,
+  ])[] = [
     ['symbol', 'Symbol'],
     ['kind', 'Security type'],
     ['exchange', 'Exchange'],
     ['currency', 'Currency (prices / EPS are not FX-adjusted)'],
     ['sector', 'Sector / exposure'],
     ['region', 'Region'],
-    ['source', 'Snapshot source'],
-    ['asOf', 'Snapshot date'],
+    ['source', 'Manual snapshot source'],
+    ['asOf', 'Manual snapshot date'],
     ...metrics.map(([key, label]) => [key, label] as const),
     ['yieldBasis', 'Yield definition / period'],
     ['betaBasis', 'Beta basis'],
@@ -84,13 +88,29 @@ export function compareAssets(assets: readonly AssetDraft[]) {
   const snapshot: DataTableProps = {
     caption: 'Selected asset snapshots (observations, not forecasts)',
     columns: ['Metric', ...assets.map((asset) => asset.name)],
-    rows: snapshotFields.map(([key, label]) => ({
-      id: key,
-      cells: [
-        label,
-        ...assets.map((asset) => asset[key].trim() || 'Not supplied'),
-      ],
-    })),
+    rows: [
+      ...snapshotFields.map(([key, label]) => ({
+        id: key,
+        cells: [
+          label,
+          ...assets.map((asset) => asset[key].trim() || 'Not supplied'),
+        ],
+      })),
+      ...marketFields
+        .filter((field) => assets.some((asset) => asset.marketData?.[field]))
+        .map((field) => ({
+          id: `${field}-provider`,
+          cells: [
+            `${field}: last applied provider observation`,
+            ...assets.map((asset) => {
+              const observation = asset.marketData?.[field]
+              return observation
+                ? `${observation.value}; ${observation.source}; as-of ${observation.asOf || 'not supplied'}; retrieved ${observation.retrievedAt}; ${observation.definition}${asset[field] === observation.value ? '' : '; current value manually changed'}`
+                : 'Not supplied'
+            }),
+          ],
+        })),
+    ],
   }
   const histories: {
     asset: AssetDraft

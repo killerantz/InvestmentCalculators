@@ -62,6 +62,11 @@ docs/                     Requirements and contributor guidance
 
 ## Asset library and portfolio mixes
 
+See the [asset research and comparison guide](./docs/asset-research-guide.md)
+for required versus optional fields, observations and research notes, provider
+coverage, sources for missing data, historical-data preparation and portfolio-mix
+assumptions.
+
 The Asset library & mixes workspace adds local-first investment research.
 Enter assets, dated fundamentals, sources, governance notes and separate future
 price-growth/distribution assumptions. Select assets for side-by-side comparisons.
@@ -82,11 +87,60 @@ future diversification benefits, or tax-deferred/Roth account placement.
 
 Save library and mixes to a private JSON file and import that versioned file
 after confirmation to replace the open workspace. Incomplete drafts are retained;
-comparisons and calculations validate inputs. There is no API access, automatic
+comparisons and calculations validate inputs. There is no automatic
 ranking, browser storage or autosave. Files are unencrypted and limited to 2 MiB,
 200 assets and 20 mixes. Use the synthetic example to explore the workflow without
-entering personal data. API refresh, candidate screening, historical portfolio
+entering personal data. Candidate screening, historical portfolio
 replay, probabilistic simulation and life-phase integration remain future work.
+
+### Optional local provider refresh
+
+Set `FMP_API_KEY` and/or `TWELVE_DATA_API_KEY` in your ignored `.env` or `.env.local`;
+`TWELVE_DATA_API_KEY` means Twelve Data, not Alpha Vantage. Use unprefixed names, never
+`VITE_*`. Restart `npm run dev` or `npm run preview` after changing credentials.
+Do not put real keys in the tracked `.env.example`.
+
+The local Vite server and preview server include a loopback-only research API.
+Static production files do not contain this backend or credentials. Public hosting
+needs a separately designed, authenticated backend and appropriate data licenses.
+The middleware rejects non-loopback hosts/clients, cross-origin requests, unsupported
+operations and arbitrary upstream URLs. Provider errors never expose raw bodies,
+credential-bearing URLs, or key values. No requests are logged by this integration.
+
+On an asset, enter the provider-specific symbol and optional exchange code, select
+a provider, and choose **Look up symbol & preview fields**. Blank or malformed
+symbols are blocked before requests; the provider response must match the symbol
+and optional exchange before a preview appears. FMP uses
+[`/stable/profile` and `/stable/ratios-ttm`](https://site.financialmodelingprep.com/developer/docs);
+Twelve Data uses [`/quote`](https://twelvedata.com/docs/market-data/quote).
+Only identifiers go to the selected provider, never holdings or research notes.
+All returned fields are selected by default. Choose **Fill asset form with selected
+fields** to populate the matching inputs, not just the provenance table.
+Twelve Data Basic supplies name, exchange, currency and price. FMP can also supply
+sector, company country, beta, P/E, EPS, dividend yield and explicit security
+classification. Unsupported fund subtypes remain manual rather than being guessed.
+The preview identifies unavailable fields. Missing metrics do not erase
+existing ones. Yield and beta updates include their definitions. Source, retrieval
+time, and any supplied provider as-of time are saved per field; unknown reporting
+dates remain unknown. Manual snapshot source/date fields are separate.
+
+Quotes/profile responses cache in server memory for 15 minutes; FMP TTM ratios
+cache for 24 hours. Original retrieval timestamps survive cache hits. Identical
+in-flight endpoint requests are coalesced. Local caps are Twelve Data 8 requests
+per rolling minute and 800 per UTC day, and FMP 5/minute and 250/day.
+Counts include failed upstream requests, reset on restart, and do not account for
+other applications or contractual endpoint weights. They are conservative local
+guards, not authoritative remaining credits. No polling, retries or automatic
+provider fallback occurs. Twelve Data Basic is used for quotes only; fundamentals,
+fund metrics and ratings depend on provider entitlements.
+
+Refresh does not modify forward assumptions, research notes, historical total-return
+indexes or payout treatment. Supported provider security classifications can fill
+Security type, but do not infer a fund's tax treatment. Expense ratios and ratings
+are not supplied by these endpoints; future growth assumptions remain manual.
+Price histories are deliberately not
+imported as total returns. Save the library after applying a snapshot. New saves
+use library format version 2 with per-field provenance; version 1 files still load.
 
 ## Life-phase planning
 

@@ -1,3 +1,5 @@
+import type { MarketObservations } from '../../../shared/marketData'
+
 export const assetFields = [
   { key: 'name', label: 'Asset name' },
   { key: 'symbol', label: 'Symbol' },
@@ -9,8 +11,8 @@ export const assetFields = [
   },
   { key: 'sector', label: 'Sector / exposure' },
   { key: 'region', label: 'Region' },
-  { key: 'source', label: 'Snapshot source / reference' },
-  { key: 'asOf', label: 'Snapshot date (YYYY-MM-DD)' },
+  { key: 'source', label: 'Manual snapshot source / reference' },
+  { key: 'asOf', label: 'Manual snapshot date (YYYY-MM-DD)' },
   { key: 'price', label: 'Current price / NAV', numeric: true },
   {
     key: 'pe',
@@ -73,6 +75,7 @@ export type AssetDraft = Record<AssetField, string> & {
   id: string
   kind: string
   payoutType: string
+  marketData?: MarketObservations
 }
 export type MixDraft = {
   id: string

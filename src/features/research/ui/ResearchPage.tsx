@@ -40,13 +40,17 @@ export function ResearchPage({ model }: { model: ResearchModel }) {
       <Heading level={1}>Asset library &amp; portfolio mixes</Heading>
       <Text>
         Collect your research, compare selected assets, then test alternative
-        mixes of the same money. All data and assumptions are entered by you.
+        mixes of the same money. Enter your own research or review opt-in
+        provider snapshots; future assumptions remain yours.
       </Text>
       <Notice>
-        Local-first research, not investment advice. No API calls, live quotes,
-        automatic discoveries, rankings or probability estimates. Save a private
-        JSON file to retain your library and scenarios. There is no autosave or
-        browser storage; reloading loses unsaved work. Nothing is uploaded.
+        Local-first research, not investment advice. Provider requests happen
+        only when you choose to refresh. No automatic discoveries, rankings or
+        probability estimates. Save a private JSON file to retain your library
+        and scenarios. There is no autosave or browser storage; reloading loses
+        unsaved work. Refresh sends only the selected symbol and exchange
+        through the local server to the chosen provider, never your holdings,
+        notes, mixes or financial assumptions.
       </Notice>
       <Row>
         <Button onClick={model.save} disabled={model.busy}>
@@ -132,7 +136,146 @@ export function ResearchPage({ model }: { model: ResearchModel }) {
                   options={model.assetOptions}
                   onChange={model.selectAsset}
                 />
+                <Heading level={3}>1. Identify the asset</Heading>
+                <Text>
+                  Start with a symbol. Exchange is optional unless needed to
+                  distinguish listings. You do not need to type the asset name,
+                  price or other available provider fields before lookup.
+                </Text>
+                <Fields fields={model.asset.identityFields} />
+                <Panel title="Optional market-data refresh" icon="calculator">
+                  <Text>
+                    Requires npm run dev or npm run preview on localhost.
+                    Credentials stay in the local server environment. Static
+                    hosting has no refresh backend. Enter the provider-specific
+                    symbol above before requesting a snapshot. No automatic
+                    polling, retries or provider fallback.
+                  </Text>
+                  <ChoiceField
+                    label="Refresh provider"
+                    value={model.market.provider}
+                    onChange={model.market.setProvider}
+                    disabled={model.market.busy}
+                    options={[
+                      { value: 'twelve', label: 'Twelve Data (quote)' },
+                      { value: 'fmp', label: 'FMP (profile and TTM ratios)' },
+                    ]}
+                  />
+                  <Text>
+                    {model.market.provider === 'fmp'
+                      ? 'FMP can fill name, exchange, currency, sector, company country, supported security type, price, beta, P/E, EPS and dividend yield when returned by your plan.'
+                      : 'Twelve Data Basic can fill name, exchange, currency and price. Select FMP for company classifications and fundamentals; the quote endpoint does not supply them.'}{' '}
+                    The response must match your symbol and optional exchange. A
+                    valid-looking symbol alone does not confirm a listing
+                    exists.
+                  </Text>
+                  {!model.market.canRefresh && (
+                    <Text>
+                      Enter one valid symbol to enable lookup, for example AAPL
+                      or BRK.B. Blank symbols, spaces and lists are not
+                      accepted.
+                    </Text>
+                  )}
+                  <Row>
+                    <Button
+                      disabled={model.market.busy}
+                      onClick={() => {
+                        void model.market.check()
+                      }}
+                    >
+                      Check local provider configuration
+                    </Button>
+                    <Button
+                      disabled={model.market.busy || !model.market.canRefresh}
+                      onClick={() => {
+                        void model.market.refresh()
+                      }}
+                    >
+                      Look up symbol &amp; preview fields
+                    </Button>
+                  </Row>
+                  <Text muted>
+                    Applying yield or beta also updates its basis/definition.
+                    Manual snapshot source/date fields are not changed; applied
+                    provider observations retain separate provenance below. A
+                    cache miss uses one Twelve Data quote request or up to two
+                    FMP requests. Quotes cache for 15 minutes; FMP ratios for 24
+                    hours, in server memory only. Local caps: Twelve Data
+                    8/minute and 800/UTC day; FMP 5/minute and 250/UTC day.
+                    Counts reset on server restart and exclude other apps using
+                    your keys, so they are not remaining account credits.
+                    Provider plans may deny particular symbols or endpoints.
+                    Check licensing before sharing provider data or deploying
+                    publicly.
+                  </Text>
+                  {model.market.busy && (
+                    <Notice>Contacting the local research service...</Notice>
+                  )}
+                  {model.market.error && (
+                    <Notice tone="error">{model.market.error}</Notice>
+                  )}
+                  {model.market.status && (
+                    <DataTable {...model.market.status} />
+                  )}
+                  {model.market.preview && (
+                    <Stack>
+                      <Heading level={3}>
+                        Verified symbol: {model.market.preview.symbol}
+                      </Heading>
+                      <Text>
+                        All returned fields are selected by default. Filling the
+                        asset form updates the matching inputs below and saves
+                        their source. Uncheck any value you want to keep
+                        unchanged.
+                      </Text>
+                      <Text>
+                        {model.market.preview.cached
+                          ? 'All observations came from the local cache; original retrieval times are retained.'
+                          : 'At least one provider endpoint was requested; inspect each retrieval time.'}
+                      </Text>
+                      {model.market.preview.warnings.map((warning, index) => (
+                        <Notice key={index}>{warning}</Notice>
+                      ))}
+                      {model.market.preview.unavailable && (
+                        <Text>
+                          Not returned by this lookup (existing values are
+                          kept): {model.market.preview.unavailable}.
+                        </Text>
+                      )}
+                      <DataTable {...model.market.preview.table} />
+                      {model.market.preview.fields.map((field) => (
+                        <CheckboxField
+                          key={field.id}
+                          label={field.label}
+                          checked={field.checked}
+                          onChange={field.toggle}
+                        />
+                      ))}
+                      <Row>
+                        <Button onClick={model.market.apply}>
+                          Fill asset form with selected fields
+                        </Button>
+                        <Button onClick={model.market.discard}>
+                          Discard snapshot
+                        </Button>
+                      </Row>
+                    </Stack>
+                  )}
+                </Panel>
+                <Heading level={3}>2. Review the asset form</Heading>
+                <Text>
+                  Provider fields fill automatically when you apply the preview.
+                  Leave unavailable metrics blank. Fund expenses, ratings,
+                  research notes and total-return history are not supplied by
+                  these endpoints. Manual source/date fields are optional when
+                  using the saved per-field provider provenance. Future growth,
+                  distribution assumptions and payout tax treatment remain your
+                  decisions; observed yield is not a forecast.
+                </Text>
                 <Fields fields={model.asset.fields} />
+                {model.provenance && model.provenance.rows.length > 0 && (
+                  <DataTable {...model.provenance} />
+                )}
                 <Button onClick={model.removeAsset}>
                   Remove research asset
                 </Button>

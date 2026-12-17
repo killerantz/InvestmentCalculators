@@ -30,7 +30,7 @@ describe('asset library files', () => {
         library,
       })
     const draft = exampleResearch()
-    expect(parseLibrary(file(draft, 2)).ok).toBe(false)
+    expect(parseLibrary(file(draft, 99)).ok).toBe(false)
     expect(parseLibrary(file({ ...draft, secret: 'unsupported' })).ok).toBe(
       false,
     )

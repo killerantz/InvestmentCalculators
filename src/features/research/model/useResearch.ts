@@ -12,6 +12,8 @@ import {
 } from './library'
 import { downloadLibrary, readLibrary, serializeLibrary } from './libraryFile'
 import { evaluateMixes } from './scenarios'
+import { applySnapshot } from './marketRefresh'
+import { provenanceTable, useMarketRefresh } from './useMarketRefresh'
 
 export type ResearchField = {
   id: string
@@ -69,23 +71,48 @@ export function useResearch() {
   }
   const currentAsset =
     draft.assets.find((asset) => asset.id === activeAsset) ?? draft.assets[0]
+  const market = useMarketRefresh(currentAsset, (base, snapshot, fields) => {
+    const result = applySnapshot(draft, base, snapshot, fields)
+    if (!result.ok) {
+      notify(result.error, true)
+      return false
+    }
+    setDraft(result.value)
+    setComparison(null)
+    setProjection(null)
+    notify(
+      `Filled ${fields.length} selected asset form fields from the provider. Notes, history and forward assumptions are unchanged. Save the library to retain these values and their provenance.`,
+    )
+    return true
+  })
+  const assetInputs = currentAsset
+    ? assetFields.map(({ key, ...field }) => ({
+        key,
+        input: {
+          ...field,
+          id: `${currentAsset.id}-${key}`,
+          value: currentAsset[key],
+          onChange: (value) =>
+            update((next) => {
+              const item = next.assets.find(
+                (item) => item.id === currentAsset.id,
+              )
+              if (!item) throw new Error('Select an existing asset.')
+              item[key] = value
+            }),
+        } satisfies ResearchField,
+      }))
+    : []
   const asset = currentAsset
     ? {
         id: currentAsset.id,
+        identityFields: assetInputs
+          .filter(({ key }) => key === 'symbol' || key === 'exchange')
+          .map(({ input }) => input),
         fields: [
-          ...assetFields.map((field): ResearchField => ({
-            ...field,
-            id: `${currentAsset.id}-${field.key}`,
-            value: currentAsset[field.key],
-            onChange: (value) =>
-              update((next) => {
-                const item = next.assets.find(
-                  (item) => item.id === currentAsset.id,
-                )
-                if (!item) throw new Error('Select an existing asset.')
-                item[field.key] = value
-              }),
-          })),
+          ...assetInputs
+            .filter(({ key }) => key !== 'symbol' && key !== 'exchange')
+            .map(({ input }) => input),
           ...[
             {
               key: 'kind' as const,
@@ -160,6 +187,8 @@ export function useResearch() {
     tab,
     setTab,
     asset,
+    market,
+    provenance: currentAsset ? provenanceTable(currentAsset) : null,
     settings,
     comparison,
     projection,
